@@ -141,3 +141,73 @@ def test_renumber_regions_remaps_shared_borders():
     assert set(r_reg.keys()) == {1, 2}
     assert set(r_col.keys()) == {1, 2}
     assert set(r_bor.keys()) == {1, 2}
+
+
+def test_detect_monochrome_does_not_misclassify_natural_color_photo():
+    """Regression test: realistic natural color variance (~0.003) must not be flagged as monochrome."""
+    quantizer = ColorQuantizer()
+    # Natural-looking muted sky/ocean image (LAB a,b std ~12 -> color_variance ~0.0022)
+    img = np.zeros((64, 64, 3), dtype=np.uint8)
+    img[:32, :] = [190, 160, 130]  # soft blue sky (BGR)
+    img[32:, :] = [120, 150, 175]  # warm sand/skin tone (BGR)
+    assert quantizer.detect_monochrome(img) is False
+
+
+def test_material_weight_zero_does_not_blend_albedo_without_lineart():
+    """Regression test: material_weight=0.0 with lineart=None must not double-blend albedo via edge_influence."""
+    rng = np.random.RandomState(42)
+    image = rng.randint(0, 60, (48, 48, 3), dtype=np.uint8)
+    albedo = np.full((48, 48, 3), [0, 0, 240], dtype=np.uint8)
+
+    q = ColorQuantizer(use_palette_merge=False, use_ciede2000=False)
+    _, pal_plain = q.quantize(image, num_colors=3, perception=None)
+    _, pal_zero = q.quantize(
+        image, num_colors=3, perception=PerceptionInputs(albedo=albedo, material_weight=0.0, edge_influence=0.5)
+    )
+    assert np.allclose(pal_plain.colors, pal_zero.colors)
+
+
+def test_palette_merge_merges_near_duplicate_colors_with_fixed_num_colors():
+    """Regression test: use_palette_merge=True must merge near-identical clusters even when num_colors is set."""
+    img = np.zeros((64, 64, 3), dtype=np.uint8)
+    img[:, :22] = [200, 50, 50]
+    img[:, 22:44] = [202, 52, 50]  # Nearly identical to first color (deltaE < 2)
+    img[:, 44:] = [50, 200, 50]  # Distinct green
+
+    q = ColorQuantizer(use_palette_merge=True, ciede2000_merge_thresh=10.0)
+    _, palette = q.quantize(img, num_colors=3)
+    assert palette.color_count == 2
+
+
+def test_quantize_with_budget_handles_mismatched_albedo_and_many_segments():
+    """Regression test: quantize_with_budget must resize albedo and cap segments <= num_colors."""
+    rng = np.random.RandomState(7)
+    img = rng.randint(0, 255, (64, 64, 3), dtype=np.uint8)
+    albedo = rng.randint(0, 255, (32, 32, 3), dtype=np.uint8)
+
+    # 8 distinct segments, but only 4 colors requested
+    mask = np.zeros((64, 64), dtype=np.int32)
+    for i in range(8):
+        mask[i * 8 : (i + 1) * 8, :] = i + 1
+
+    q = ColorQuantizer()
+    quantized, palette = q.quantize(
+        img,
+        num_colors=4,
+        perception=PerceptionInputs(segmentation_mask=mask, albedo=albedo),
+    )
+    assert quantized.shape == (64, 64, 3)
+    assert palette.color_count <= 4
+
+
+def test_label_placer_never_clamps_label_outside_edge_strip_polygon():
+    """Regression test: edge-margin clamping must never move a label outside its own polygon."""
+    from pbn_node.backend.labeling.label_placer import LabelPlacer
+    from shapely.geometry import Polygon
+
+    # Thin strip along top edge y in [0, 10], width 100 (area 1000 >= 120)
+    strip = Polygon([(0, 0), (100, 0), (100, 10), (0, 10)])
+    placer = LabelPlacer(label_mode="polylabel")
+    label_data = placer.place_labels({1: strip}, width=200, height=200)
+    assert 1 in label_data.positions
+    assert strip.contains(label_data.positions[1])

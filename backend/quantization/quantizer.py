@@ -29,7 +29,7 @@ class ColorQuantizer:
         self.max_k = 40
         self.k_cap = 20
         self.max_iterations = 100
-        self.monochrome_variance_threshold = 0.05  # 5%
+        self.monochrome_variance_threshold = 0.0002  # OpenCV LAB a,b std ~3.6/255
         self.monochrome_k = 3
         self.use_palette_merge = use_palette_merge
         self.ciede2000_merge_thresh = ciede2000_merge_thresh
@@ -81,8 +81,15 @@ class ColorQuantizer:
         # Add a small base weight
         weights = chroma + 10.0
 
-        # Perform K-means clustering
-        kmeans = KMeans(n_clusters=k, init="k-means++", max_iter=self.max_iterations, n_init=10, random_state=42)
+        # Perform K-means clustering (clamp k to available pixel count)
+        effective_k = max(1, min(k, len(fit_pixels)))
+        kmeans = KMeans(
+            n_clusters=effective_k,
+            init="k-means++",
+            max_iter=self.max_iterations,
+            n_init=10,
+            random_state=42,
+        )
         kmeans.fit(fit_pixels, sample_weight=weights)
         centers = kmeans.cluster_centers_
 
@@ -118,6 +125,9 @@ class ColorQuantizer:
         if segmentation_mask.shape[:2] != (h, w):
             segmentation_mask = cv2.resize(segmentation_mask, (w, h), interpolation=cv2.INTER_NEAREST)
 
+        if albedo is not None and albedo.shape[:2] != (h, w):
+            albedo = cv2.resize(albedo, (w, h), interpolation=cv2.INTER_LINEAR)
+
         unique_labels, counts = np.unique(segmentation_mask, return_counts=True)
         total_pixels = h * w
         valid_indices = counts > (total_pixels * 0.005)
@@ -125,11 +135,22 @@ class ColorQuantizer:
         areas = counts[valid_indices]
 
         if len(labels) <= 1:
-            return self.quantize(image, num_colors, perception=None)
+            fallback_perception = (
+                PerceptionInputs(albedo=albedo, material_weight=material_weight) if albedo is not None else None
+            )
+            return self.quantize(image, num_colors, perception=fallback_perception)
 
         weights = np.array([1.0 if label in background_ids else subject_priority for label in labels])
 
         effective_areas = areas * weights
+        # Cap active segments to num_colors so allocated budget never exceeds num_colors
+        if len(labels) > num_colors:
+            top_idx = np.argsort(effective_areas)[::-1][:num_colors]
+            labels = labels[top_idx]
+            areas = areas[top_idx]
+            weights = weights[top_idx]
+            effective_areas = effective_areas[top_idx]
+
         proportions = effective_areas / np.sum(effective_areas)
 
         k_total = num_colors
@@ -164,8 +185,9 @@ class ColorQuantizer:
             if albedo is not None:
                 seg_albedo = albedo[seg_mask].reshape(-1, 1, 3)
 
+            seg_k = max(1, min(int(k_allocated[i]), len(seg_pixels_bgr)))
             _, seg_centers = self.kmeans_lab(
-                seg_pixels_bgr, k_allocated[i], albedo=seg_albedo, material_weight=material_weight
+                seg_pixels_bgr, seg_k, albedo=seg_albedo, material_weight=material_weight
             )
             all_centers.append(seg_centers)
 
@@ -252,11 +274,7 @@ class ColorQuantizer:
         """
         Complete quantization pipeline with optional perception-stack inputs.
         """
-        if (
-            perception
-            and (perception.albedo is not None or perception.lineart is not None)
-            and perception.edge_influence > 0
-        ):
+        if perception and perception.lineart is not None and perception.edge_influence > 0:
             blend = perception.edge_influence
             h, w = image.shape[:2]
 
@@ -267,14 +285,11 @@ class ColorQuantizer:
             else:
                 p_albedo = cv2.medianBlur(image, 9)
 
-            if perception.lineart is not None:
-                lineart = perception.lineart
-                if lineart.shape[:2] != (h, w):
-                    lineart = cv2.resize(lineart, (w, h), interpolation=cv2.INTER_LINEAR)
-                weight_map = lineart[..., np.newaxis] * blend
-                input_image = image.astype(np.float32) * (1 - weight_map) + p_albedo.astype(np.float32) * weight_map
-            else:
-                input_image = image.astype(np.float32) * (1 - blend) + p_albedo.astype(np.float32) * blend
+            lineart = perception.lineart
+            if lineart.shape[:2] != (h, w):
+                lineart = cv2.resize(lineart, (w, h), interpolation=cv2.INTER_LINEAR)
+            weight_map = lineart[..., np.newaxis] * blend
+            input_image = image.astype(np.float32) * (1 - weight_map) + p_albedo.astype(np.float32) * weight_map
             input_image = np.clip(input_image, 0, 255).astype(np.uint8)
         else:
             input_image = image
@@ -286,7 +301,7 @@ class ColorQuantizer:
 
         seg_mask = perception.segmentation_mask if perception else None
 
-        if seg_mask is not None and num_colors is not None and num_colors >= 4:
+        if seg_mask is not None and k >= 4:
             return self.quantize_with_budget(
                 input_image,
                 k,
@@ -302,41 +317,34 @@ class ColorQuantizer:
 
         quantized_image, centers_lab = self.kmeans_lab(input_image, k, albedo=albedo, material_weight=material_weight)
 
-        # Perceptual palette merge
-        if self.use_palette_merge and len(centers_lab) > 1:
-            target_k = num_colors if num_colors is not None else 0
+        # Perceptual palette merge: merge pairs closer than ciede2000_merge_thresh
+        merged = False
+        if self.use_palette_merge and len(centers_lab) > self.min_k:
             current_thresh = self.ciede2000_merge_thresh
 
-            while True:
+            while len(centers_lab) > self.min_k:
                 std_centers = cv_to_std_lab(centers_lab)
                 n = len(std_centers)
-                if n <= 1 or (target_k > 0 and n <= target_k):
-                    break
 
-                # Vectorized pairwise distance calculation
-                # Calculate all pairwise distances at once
                 dists = skimage.color.deltaE_ciede2000(std_centers[:, np.newaxis, :], std_centers[np.newaxis, :, :])
-
-                # Mask out the lower triangle and diagonal
                 idx = np.tril_indices(n)
                 dists[idx] = np.inf
 
-                min_idx = np.argmin(dists)
+                min_idx = int(np.argmin(dists))
                 i, j = divmod(min_idx, n)
-                best_dist = dists[i, j]
-                best_pair = (int(i), int(j))
+                best_dist = float(dists[i, j])
 
-                if target_k == 0 and best_dist > current_thresh:
+                if best_dist > current_thresh:
                     break
 
-                # Merge best_pair
-                i, j = best_pair
                 new_center = np.mean(centers_lab[[i, j]], axis=0)
                 mask = np.ones(n, dtype=bool)
                 mask[[i, j]] = False
                 centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
+                merged = True
 
-            # Re-quantize
+        # Re-assign pixels if palette changed or CIEDE2000 assignment is enabled
+        if merged or self.use_ciede2000:
             lab_image = cv2.cvtColor(input_image, cv2.COLOR_BGR2LAB).astype(np.float32)
             h, w = lab_image.shape[:2]
             pixels = lab_image.reshape(-1, 3)

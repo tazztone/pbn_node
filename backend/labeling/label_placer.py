@@ -37,17 +37,20 @@ class LabelPlacer:
         self._exclusion_mask: np.ndarray | None = None
 
         if lineart is not None:
-            import cv2
+            self._exclusion_mask = self._build_exclusion_mask(lineart)
 
-            h, w = lineart.shape[:2]
-            # Build exclusion zone: dilate binary edge map
-            # Any pixel with edge > 0.3 is considered "on a line"
-            binary = (lineart > 0.3).astype(np.uint8) * 255
-            # Scale dilation by image size (~1.2% of shorter dimension)
-            dilation_px = max(3, int(min(h, w) * 0.012))
-            kernel = np.ones((dilation_px, dilation_px), dtype=np.uint8)
-            # Dilate twice to create a safe buffer
-            self._exclusion_mask = cv2.dilate(binary, kernel, iterations=2)
+    @staticmethod
+    def _build_exclusion_mask(lineart: np.ndarray, width: int | None = None, height: int | None = None) -> np.ndarray:
+        import cv2
+
+        arr = lineart
+        if width is not None and height is not None and arr.shape[:2] != (height, width):
+            arr = cv2.resize(arr, (width, height), interpolation=cv2.INTER_LINEAR)
+        h, w = arr.shape[:2]
+        binary = (arr > 0.3).astype(np.uint8) * 255
+        dilation_px = max(3, int(min(h, w) * 0.012))
+        kernel = np.ones((dilation_px, dilation_px), dtype=np.uint8)
+        return cv2.dilate(binary, kernel, iterations=2)
 
     def polylabel_placement(self, polygon: Polygon, precision: float = 1.0) -> Point:
         """
@@ -112,10 +115,11 @@ class LabelPlacer:
 
         h, w = self._exclusion_mask.shape[:2]
 
-        # 1. Centroid (if not already used)
+        # 1. Centroid (only accept if inside polygon and not on an exclusion line)
         label_position = polygon.centroid
         px, py = int(label_position.x), int(label_position.y)
-        if 0 <= py < h and 0 <= px < w and self._exclusion_mask[py, px] > 0:
+        on_exclusion = 0 <= py < h and 0 <= px < w and self._exclusion_mask[py, px] > 0
+        if (not polygon.contains(label_position)) or on_exclusion:
             # 2. Grid search within bounding box for a "clear" interior point
             minx, miny, maxx, maxy = polygon.bounds
             # Sample 10x10 grid with vectorized mask filtering (cheap check first)
@@ -205,9 +209,8 @@ class LabelPlacer:
             # Polylabel returns the center of the largest inscribed circle
             center = polylabel(working_polygon, tolerance=1.0)
 
-            # Calculate distance to nearest edge
-            # This is the radius of the inscribed circle
-            radius = center.distance(working_polygon.exterior)
+            # Calculate distance to nearest edge (exterior or interior hole)
+            radius = center.distance(working_polygon.boundary)
 
             return float(radius)
         except Exception:
@@ -234,25 +237,43 @@ class LabelPlacer:
         positions = {}
         font_sizes = {}
         skipped_regions = set()
-        placed_coords: list[tuple[float, float]] = []
+        placed_coords: list[tuple[float, float, int]] = []
 
-        for region_id, polygon in regions.items():
+        # Ensure exclusion mask matches target image dimensions
+        if (
+            self.lineart is not None
+            and width is not None
+            and height is not None
+            and (self._exclusion_mask is None or self._exclusion_mask.shape[:2] != (height, width))
+        ):
+            self._exclusion_mask = self._build_exclusion_mask(self.lineart, width=width, height=height)
+
+        # Prioritize larger regions so small neighboring specks cannot steal their label slot
+        sorted_regions = sorted(
+            regions.items(),
+            key=lambda item: item[1].area if (item[1] is not None and not item[1].is_empty) else -1.0,
+            reverse=True,
+        )
+
+        for region_id, polygon in sorted_regions:
             # Check if region is too small for standard placement
             is_too_small = self.should_skip_label(polygon)
 
             # Find optimal label position
             try:
                 label_position = None
+                polylabel_pt = None
 
                 if not is_too_small:
                     if self.label_mode == "polylabel":
-                        label_position = self.polylabel_placement(polygon, self.initial_precision)
+                        polylabel_pt = self.polylabel_placement(polygon, self.initial_precision)
+                        label_position = polylabel_pt
                     else:
                         label_position = polygon.centroid
                 else:
-                    # Fallback for small regions (120-250 px²): use centroid or representative_point
+                    # Fallback for small regions (80-120 px²): use centroid or representative_point
                     # Discard anything under 80 px² entirely
-                    if polygon.area >= 80:
+                    if polygon is not None and polygon.is_valid and not polygon.is_empty and polygon.area >= 80:
                         label_position = polygon.centroid
                     else:
                         skipped_regions.add(region_id)
@@ -270,24 +291,34 @@ class LabelPlacer:
                         # Position is on a line! Try fallback chain
                         label_position = self._find_fallback_position(polygon)
 
-                # Calculate font size
-                font_size = self.calculate_font_size(polygon)
+                # Calculate font size (reuse polylabel_pt when available to avoid duplicate call)
                 if is_too_small:
                     font_size = self.tiny_font_size
+                elif polylabel_pt is not None:
+                    radius = float(polylabel_pt.distance(polygon.boundary))
+                    fs = int(radius * self.font_size_factor)
+                    min_fs = self.tiny_font_size if polygon.area < 100 else self.min_font_size
+                    font_size = max(min_fs, min(self.max_font_size, fs))
+                else:
+                    font_size = self.calculate_font_size(polygon)
 
-                # Ensure labels don't get cut off at the image edge
+                # Keep labels away from image edges ONLY if clamping stays inside the polygon
                 fpx, fpy = float(label_position.x), float(label_position.y)
                 if width is not None and height is not None:
                     margin = max(15, int(font_size * 1.2))
-                    fpx = max(margin, min(width - margin, fpx))
-                    fpy = max(margin, min(height - margin, fpy))
-                    label_position = Point(fpx, fpy)
+                    if width > 2 * margin and height > 2 * margin:
+                        clamped_x = max(margin, min(width - margin, fpx))
+                        clamped_y = max(margin, min(height - margin, fpy))
+                        clamped_pt = Point(clamped_x, clamped_y)
+                        if polygon.contains(clamped_pt):
+                            fpx, fpy = clamped_x, clamped_y
+                            label_position = clamped_pt
 
-                # Prevent label overlapping/clumping
+                # Prevent label overlapping/clumping with font-size-proportional spacing
                 is_overlapping = False
-                for ox, oy in placed_coords:
-                    dist = np.hypot(fpx - ox, fpy - oy)
-                    if dist < 25.0:  # Enforce minimum distance of 25 pixels
+                for ox, oy, ofs in placed_coords:
+                    min_dist = max(10.0, (font_size + ofs) * 0.9)
+                    if np.hypot(fpx - ox, fpy - oy) < min_dist:
                         is_overlapping = True
                         break
 
@@ -297,7 +328,7 @@ class LabelPlacer:
 
                 positions[region_id] = label_position
                 font_sizes[region_id] = font_size
-                placed_coords.append((fpx, fpy))
+                placed_coords.append((fpx, fpy, font_size))
 
             except Exception:
                 # Skip this region if placement fails
