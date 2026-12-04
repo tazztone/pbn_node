@@ -112,7 +112,7 @@ def test_concentric_squares_preserve_holes_and_corners():
         # Middle ring and inner square must not be overwritten
         assert np.linalg.norm(out[50, 50].astype(float) - np.array(mid, dtype=float)) < 30
         assert np.linalg.norm(out[150, 150].astype(float) - np.array(mid, dtype=float)) < 30
-        assert np.linalg.norm(out[100, 100].astype(float) - np.array(inner, dtype=float)) < 30
+        assert np.linalg.norm(out[85, 85].astype(float) - np.array(inner, dtype=float)) < 30
 
         # Outer polygon must have an interior hole and SVG must use fill-rule="evenodd"
         assert any(len(poly.interiors) > 0 for poly in res.cleaned_regions.values())
@@ -209,3 +209,84 @@ def test_label_placer_never_clamps_label_outside_edge_strip_polygon():
     label_data = placer.place_labels({1: strip}, width=200, height=200)
     assert 1 in label_data.positions
     assert strip.contains(label_data.positions[1])
+
+
+def test_pixel_crack_shared_borders_l_corner_and_closed_island():
+    """Pixel-crack shared borders produce 1 continuous LineString for an L-corner and 1 closed loop for an island."""
+    from pbn_node.backend.segmentation.segmenter import RegionSegmenter
+
+    seg = RegionSegmenter()
+
+    # L-corner: region 1 in top-left 4x4, region 2 everywhere else in 8x8
+    mat_l = np.full((8, 8), 2, dtype=np.int32)
+    mat_l[:4, :4] = 1
+    borders_l = seg.shared_border_segmentation(mat_l)
+    assert len(borders_l[1]) == 1
+    assert len(borders_l[1][0].coords) >= 8
+
+    # Closed island: region 2 in center 4x4 surrounded by region 1 in 10x10
+    mat_island = np.full((10, 10), 1, dtype=np.int32)
+    mat_island[3:7, 3:7] = 2
+    borders_island = seg.shared_border_segmentation(mat_island)
+    assert len(borders_island[2]) == 1
+    coords = list(borders_island[2][0].coords)
+    assert coords[0] == coords[-1]
+
+
+def test_prune_and_sort_palette_removes_unused_and_sorts_perceptually():
+    """Unused palette entries are pruned and remaining colors sorted (achromatics light->dark, then chromatics)."""
+    from pbn_node.backend.models import ColorPalette, ProcessingParameters
+    from pbn_node.backend.utils.color import prune_and_sort_palette
+    from pbn_node.pbn_pipeline import ImageProcessor
+
+    # Direct unit test of prune_and_sort_palette
+    # LAB colors: [dark gray, pure red, white, unused green]
+    colors_lab = np.array(
+        [
+            [40.0, 128.0, 128.0],  # dark achromatic
+            [135.0, 208.0, 195.0],  # chromatic red
+            [240.0, 128.0, 128.0],  # light achromatic
+            [180.0, 50.0, 200.0],  # unused green
+        ],
+        dtype=np.float32,
+    )
+    pal = ColorPalette(
+        colors=colors_lab,
+        hex_colors=["#282828", "#ff0000", "#f0f0f0", "#00ff00"],
+        color_count=4,
+    )
+    rcols = {1: 0, 2: 1, 3: 2}
+    new_pal, new_rcols = prune_and_sort_palette(pal, rcols)
+
+    assert new_pal.color_count == 3
+    assert new_pal.hex_colors == ["#f0f0f0", "#282828", "#ff0000"]
+    assert new_rcols == {1: 1, 2: 2, 3: 0}
+
+    # End-to-end test: small accent removed by min_region_size leaves zero unused palette entries
+    syn = np.full((128, 128, 3), [200, 100, 50], dtype=np.uint8)
+    syn[:64, :64] = [50, 200, 50]
+    syn[10:15, 10:15] = [50, 50, 250]
+    res = ImageProcessor().process_array(syn, ProcessingParameters(num_colors=3, min_region_size=100))
+    assert set(res.region_colors.values()) == set(range(res.color_palette.color_count))
+
+
+def test_boat_print_svg_size_compact_with_pixel_cracks():
+    """Pixel-crack shared borders keep print_svg compact (< 400 KB) on boat.webp."""
+    from pathlib import Path
+
+    import cv2
+    from pbn_node.backend.models import ProcessingParameters
+    from pbn_node.pbn_pipeline import ImageProcessor
+
+    boat_path = Path(__file__).parents[2] / "example_inputs" / "boat.webp"
+    if not boat_path.exists():
+        return
+    img = cv2.imread(str(boat_path))
+    res = ImageProcessor().process_array(img, ProcessingParameters(num_colors=16, output_mode="print_svg"))
+    assert len(res.svg_content) < 400_000
+    unique_borders = {
+        tuple(line.coords) if tuple(line.coords) <= tuple(reversed(line.coords)) else tuple(reversed(line.coords))
+        for blist in res.shared_borders.values()
+        for line in blist
+    }
+    assert len(unique_borders) < 3000

@@ -11,6 +11,7 @@ from .backend.preprocessing.retinex import multiscale_retinex
 from .backend.quantization.quantizer import ColorQuantizer
 from .backend.segmentation.segmenter import RegionSegmenter
 from .backend.svg_generation.svg_generator import SVGGenerator
+from .backend.utils.color import prune_and_sort_palette
 from .backend.vectorization.vectorizer import Vectorizer
 
 # Configure logging
@@ -176,6 +177,8 @@ class ImageProcessor:
     ) -> SVGResult:
         logger.info("Stage 6/6: Finalizing template")
         self._report_progress(api, 6, 6)
+
+        palette, renumbered_colors = prune_and_sort_palette(palette, renumbered_colors)
 
         h, w = quantized.shape[:2]
         label_placer = LabelPlacer(label_mode=p.label_mode, lineart=lineart_map)

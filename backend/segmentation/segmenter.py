@@ -3,7 +3,6 @@ Region segmentation module implementing direct color segmentation and shared bor
 """
 
 from collections import deque
-from typing import cast
 
 import cv2
 import networkx as nx
@@ -353,109 +352,113 @@ class RegionSegmenter:
 
     def shared_border_segmentation(self, regions: np.ndarray) -> dict[int, list[LineString]]:
         """
-        Implement Shared Border Segmentation algorithm using vectorized shifts.
-        Groups touch points into 8-connected contiguous segments to prevent line artifacts.
+        Implement Shared Border Segmentation using a 4-connected pixel-corner crack graph.
+        Each adjacency between two regions produces exact pixel-corner crack segments
+        in doubled integer coordinates, avoiding 8-connected corner triangles.
         """
+        h, w = regions.shape
         shared_borders: dict[int, list[LineString]] = {}
         region_ids = np.unique(regions)
         region_ids = region_ids[region_ids > 0]
         for region_id in region_ids:
             shared_borders[int(region_id)] = []
 
-        # (region1, region2) -> points
-        border_segments: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        # (region1, region2) -> adjacency dict in doubled integer corner coordinates
+        pair_adj: dict[tuple[int, int], dict[tuple[int, int], list[tuple[int, int]]]] = {}
 
-        # Scan horizontally for borders
+        def _add_crack_edge(r1: int, r2: int, u: tuple[int, int], v: tuple[int, int]) -> None:
+            pair = (r1, r2) if r1 < r2 else (r2, r1)
+            adj = pair_adj.get(pair)
+            if adj is None:
+                adj = {}
+                pair_adj[pair] = adj
+            adj.setdefault(u, []).append(v)
+            adj.setdefault(v, []).append(u)
+
+        # Horizontal pixel adjacency: (x, y) | (x+1, y) -> vertical crack at x+0.5 from y-0.5 to y+0.5
         h_adj = (regions[:, :-1] != regions[:, 1:]) & (regions[:, :-1] > 0) & (regions[:, 1:] > 0)
         if np.any(h_adj):
             y_coords, x_coords = np.where(h_adj)
             left_ids = regions[:, :-1][h_adj]
             right_ids = regions[:, 1:][h_adj]
-
             for y, x, left_id, right_id in zip(y_coords, x_coords, left_ids, right_ids, strict=True):
-                pair = cast(tuple[int, int], tuple(sorted([int(left_id), int(right_id)])))
-                if pair not in border_segments:
-                    border_segments[pair] = []
-                border_segments[pair].append((float(x + 0.5), float(y)))
+                ix = 2 * int(x) + 1
+                iy = 2 * int(y)
+                _add_crack_edge(int(left_id), int(right_id), (ix, iy - 1), (ix, iy + 1))
 
-        # Scan vertically for borders
+        # Vertical pixel adjacency: (x, y) / (x, y+1) -> horizontal crack at y+0.5 from x-0.5 to x+0.5
         v_adj = (regions[:-1, :] != regions[1:, :]) & (regions[:-1, :] > 0) & (regions[1:, :] > 0)
         if np.any(v_adj):
             y_coords, x_coords = np.where(v_adj)
             top_ids = regions[:-1, :][v_adj]
             bottom_ids = regions[1:, :][v_adj]
-
             for y, x, top_id, bottom_id in zip(y_coords, x_coords, top_ids, bottom_ids, strict=True):
-                pair = cast(tuple[int, int], tuple(sorted([int(top_id), int(bottom_id)])))
-                if pair not in border_segments:
-                    border_segments[pair] = []
-                border_segments[pair].append((float(x), float(y + 0.5)))
+                ix = 2 * int(x)
+                iy = 2 * int(y) + 1
+                _add_crack_edge(int(top_id), int(bottom_id), (ix - 1, iy), (ix + 1, iy))
 
-        # Convert border points to LineStrings by grouping into contiguous components
-        for (region1, region2), points in border_segments.items():
-            if len(points) < 2:
-                continue
+        max_x = float(max(0, w - 1))
+        max_y = float(max(0, h - 1))
 
-            # Build an 8-connected graph of the points to find contiguous components
-            border_graph = nx.Graph()
-            point_set = set(points)
-            for pt in point_set:
-                border_graph.add_node(pt)
+        def _to_clamped_coords(path: list[tuple[int, int]]) -> list[tuple[float, float]]:
+            coords: list[tuple[float, float]] = []
+            for ix, iy in path:
+                pt = (
+                    max(0.0, min(max_x, ix * 0.5)),
+                    max(0.0, min(max_y, iy * 0.5)),
+                )
+                if not coords or coords[-1] != pt:
+                    coords.append(pt)
+            return coords
 
-            # Add edges between 8-connected neighbors
-            for pt in point_set:
-                x, y = pt
-                # Check 8-neighbors on 0.5 coordinate grid
-                for dx in [-1.0, -0.5, 0.0, 0.5, 1.0]:
-                    for dy in [-1.0, -0.5, 0.0, 0.5, 1.0]:
-                        if dx == 0.0 and dy == 0.0:
-                            continue
-                        neighbor = (x + dx, y + dy)
-                        if neighbor in point_set:
-                            border_graph.add_edge(pt, neighbor)
+        for (region1, region2), adj in pair_adj.items():
+            visited_edges: set[tuple[tuple[int, int], tuple[int, int]]] = set()
 
-            # Decompose each connected component into maximal edge-disjoint paths
-            for component in nx.connected_components(border_graph):
-                if len(component) < 2:
-                    continue
-                subg = border_graph.subgraph(component)
-                visited_edges: set[frozenset] = set()
+            def _edge_key(a: tuple[int, int], b: tuple[int, int]) -> tuple[tuple[int, int], tuple[int, int]]:
+                return (a, b) if a < b else (b, a)
 
-                def trace_path(start, first_next, _subg=subg, _visited=visited_edges):
-                    path = [start, first_next]
-                    _visited.add(frozenset((start, first_next)))
-                    curr = first_next
-                    while _subg.degree(curr) == 2:
-                        next_node = None
-                        for nb in _subg.neighbors(curr):
-                            edge_key = frozenset((curr, nb))
-                            if edge_key not in _visited:
-                                next_node = nb
-                                break
-                        if next_node is None:
+            def _trace_path(
+                start: tuple[int, int],
+                first_next: tuple[int, int],
+                _adj=adj,
+                _visited=visited_edges,
+            ) -> list[tuple[int, int]]:
+                path = [start, first_next]
+                _visited.add(_edge_key(start, first_next))
+                curr = first_next
+                while len(_adj[curr]) == 2:
+                    next_node = None
+                    for nb in _adj[curr]:
+                        if _edge_key(curr, nb) not in _visited:
+                            next_node = nb
                             break
-                        _visited.add(frozenset((curr, next_node)))
-                        path.append(next_node)
-                        curr = next_node
-                    return path
+                    if next_node is None:
+                        break
+                    _visited.add(_edge_key(curr, next_node))
+                    path.append(next_node)
+                    curr = next_node
+                return path
 
-                # 1. Start from endpoints & junction nodes (degree != 2)
-                for node in component:
-                    if subg.degree(node) != 2:
-                        for nb in subg.neighbors(node):
-                            if frozenset((node, nb)) not in visited_edges:
-                                ordered = trace_path(node, nb)
-                                if len(ordered) >= 2:
-                                    line = LineString(ordered)
-                                    shared_borders[region1].append(line)
-                                    shared_borders[region2].append(line)
+            # 1. Start from endpoints & junction nodes (degree != 2)
+            for node, neighbors in adj.items():
+                if len(neighbors) != 2:
+                    for nb in neighbors:
+                        if _edge_key(node, nb) not in visited_edges:
+                            ordered = _trace_path(node, nb)
+                            coords = _to_clamped_coords(ordered)
+                            if len(coords) >= 2:
+                                line = LineString(coords)
+                                shared_borders[region1].append(line)
+                                shared_borders[region2].append(line)
 
-                # 2. Trace remaining pure closed loops (all nodes degree == 2)
-                for u, v in subg.edges():
-                    if frozenset((u, v)) not in visited_edges:
-                        ordered = trace_path(u, v)
-                        if len(ordered) >= 2:
-                            line = LineString(ordered)
+            # 2. Trace remaining pure closed loops (all nodes degree == 2)
+            for node, neighbors in adj.items():
+                for nb in neighbors:
+                    if _edge_key(node, nb) not in visited_edges:
+                        ordered = _trace_path(node, nb)
+                        coords = _to_clamped_coords(ordered)
+                        if len(coords) >= 2:
+                            line = LineString(coords)
                             shared_borders[region1].append(line)
                             shared_borders[region2].append(line)
 
