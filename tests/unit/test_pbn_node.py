@@ -94,3 +94,72 @@ class TestPaintByNumberNode:
             files = os.listdir(temp_dir)
             svg_files = [f for f in files if f.startswith("pbn_") and f.endswith(".svg")]
             assert len(svg_files) == 1
+
+    def test_schema_inputs_match_execute_parameters(self):
+        import inspect
+
+        schema = PaintByNumberNode.define_schema()
+        input_ids = {inp.name for inp in schema.inputs}
+        exec_params = set(inspect.signature(PaintByNumberNode.execute).parameters.keys())
+        assert input_ids == exec_params
+        assert "invert_lineart" in input_ids
+
+    def test_batch_broadcasting_and_output_types(self, sample_image_tensor, temp_dir):
+        import torch
+
+        batch_img = torch.cat([sample_image_tensor, sample_image_tensor], dim=0)
+        single_lineart = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+        single_seg = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=batch_img,
+                lineart=single_lineart,
+                segmentation=single_seg,
+                num_colors=4,
+                preset="fast",
+            )
+
+        img_out, svg_out, count_out = out
+        assert img_out.shape == (2, 128, 128, 3)
+        assert isinstance(svg_out, str)
+        assert isinstance(count_out, int)
+        assert len(out.ui["pbn_svg"]) == 2
+
+    def test_rgba_and_out_of_range_tensor_decoding(self):
+        import torch
+
+        # RGBA tensor with values outside [0, 1]
+        rgba = torch.full((1, 16, 16, 4), 1.5, dtype=torch.float32)
+        rgba[0, 0, 0, :3] = -0.2
+        bgr = PaintByNumberNode._torch_to_bgr(rgba)
+        assert bgr.shape == (16, 16, 3)
+        assert np.all(bgr[0, 0] == [0, 0, 0])
+        assert np.all(bgr[1, 1] == [255, 255, 255])
+
+        # 3-channel grayscale segmentation should auto-detect as grayscale
+        gray_seg = torch.zeros((1, 16, 16, 3), dtype=torch.float32)
+        gray_seg[0, :8, :, :] = 2.0 / 255.0
+        decoded = PaintByNumberNode._decode_segmentation(gray_seg, "auto")
+        assert decoded.dtype == np.int32
+        assert decoded[0, 0] == 2
+
+        # 1-channel segmentation with rgb_packed must not crash
+        one_ch = torch.zeros((1, 16, 16, 1), dtype=torch.float32)
+        decoded_1ch = PaintByNumberNode._decode_segmentation(one_ch, "rgb_packed")
+        assert decoded_1ch.shape == (16, 16)
+
+    def test_use_auto_albedo_preserves_material_weight(self):
+        perception = PaintByNumberNode._prepare_perception_inputs_for_frame(
+            lineart_t=None,
+            seg_t=None,
+            lineart_strength=0.7,
+            subject_priority=2.0,
+            material_weight=0.85,
+            edge_influence=0.3,
+            segmentation_format="auto",
+            invert_lineart=False,
+            use_auto_albedo=True,
+        )
+        assert perception is not None
+        assert perception.material_weight == pytest.approx(0.85)

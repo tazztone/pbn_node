@@ -20,15 +20,20 @@ logger = logging.getLogger(__name__)
 # Preset configuration table
 PRESETS = {
     "fast": {
-        "use_ciede2000": True,
+        "use_ciede2000": False,
         "use_palette_merge": True,
+        "use_thin_cleanup": False,
+        "use_shared_borders": False,
+        "label_mode": "centroid",
         "use_bezier_smooth": False,
+        "use_auto_albedo": False,
     },
     "balanced": {
         "use_ciede2000": True,
         "use_palette_merge": True,
         "use_thin_cleanup": True,
         "use_shared_borders": True,
+        "label_mode": "polylabel",
         "use_bezier_smooth": False,
         "use_auto_albedo": False,
     },
@@ -37,6 +42,7 @@ PRESETS = {
         "use_palette_merge": True,
         "use_thin_cleanup": True,
         "use_shared_borders": True,
+        "label_mode": "polylabel",
         "use_bezier_smooth": False,
         "use_auto_albedo": True,
     },
@@ -93,6 +99,12 @@ class PaintByNumberNode(io.ComfyNode):
                     "(Advanced) How strongly the lineart edges influence region boundaries. "
                     "Higher values create sharper boundaries at edges but may fragment regions."
                 ),
+            ),
+            io.Boolean.Input(
+                "invert_lineart",
+                default=False,
+                advanced=True,
+                tooltip="(Advanced) Invert lineart edge map (enable for black lines on white background).",
             ),
             io.Int.Input(
                 "num_colors",
@@ -356,10 +368,18 @@ class PaintByNumberNode(io.ComfyNode):
             if batch_size > 1:
                 logger.info(f"Processing image {i + 1}/{batch_size}")
 
-            # Slice the batch tensors to the i-th frame
+            # Slice the batch tensors to the i-th frame with safe broadcasting
             img_i = image[i]
-            lineart_i = lineart[i : i + 1] if lineart is not None else None
-            seg_i = segmentation[i : i + 1] if segmentation is not None else None
+            lineart_i = (
+                lineart[min(i, lineart.shape[0] - 1) : min(i, lineart.shape[0] - 1) + 1]
+                if lineart is not None
+                else None
+            )
+            seg_i = (
+                segmentation[min(i, segmentation.shape[0] - 1) : min(i, segmentation.shape[0] - 1) + 1]
+                if segmentation is not None
+                else None
+            )
 
             result_tensor, svg_content, color_count = cls._execute_single(
                 img_i,
@@ -389,9 +409,9 @@ class PaintByNumberNode(io.ComfyNode):
             "pbn_svg": svg_results,
         }
 
-        # Handle single vs batch for non-tensor outputs
-        out_svg = svg_contents if batch_size > 1 else svg_contents[0]
-        out_colors = color_counts if batch_size > 1 else color_counts[0]
+        # Non-list outputs must match declared STRING / INT types in ComfyUI
+        out_svg = svg_contents[0]
+        out_colors = color_counts[0]
 
         return io.NodeOutput(final_image, out_svg, out_colors, ui=ui_output)
 
@@ -425,6 +445,7 @@ class PaintByNumberNode(io.ComfyNode):
             edge_influence=edge_influence,
             segmentation_format=segmentation_format,
             invert_lineart=invert_lineart,
+            use_auto_albedo=proc_params.use_auto_albedo,
         )
 
         # Build per-frame params with frame-specific perception
@@ -478,12 +499,13 @@ class PaintByNumberNode(io.ComfyNode):
         edge_influence: float,
         segmentation_format: str,
         invert_lineart: bool,
+        use_auto_albedo: bool = False,
     ) -> PerceptionInputs | None:
         """Decodes frame-specific input tensors into the PerceptionInputs structure."""
         lineart_np = cls._decode_lineart(lineart_t, invert_lineart)
         segmentation_np = cls._decode_segmentation(seg_t, segmentation_format)
 
-        has_perception = segmentation_np is not None or lineart_np is not None
+        has_perception = segmentation_np is not None or lineart_np is not None or use_auto_albedo
 
         if not has_perception:
             return None
@@ -500,14 +522,17 @@ class PaintByNumberNode(io.ComfyNode):
 
     @staticmethod
     def _torch_to_bgr(t: torch.Tensor | None) -> np.ndarray | None:
-        """Converts [H,W,C] or [1,H,W,C] torch RGB float32 to BGR uint8."""
+        """Converts [H,W,C] or [1,H,W,C] torch RGB/RGBA/gray float32 to BGR uint8."""
         if t is None:
             return None
-        # Handle both single image and batch-of-1
         arr = t[0] if t.ndim == 4 else t
-        img_np = (arr.cpu().numpy() * 255).astype(np.uint8)
+        img_np = np.clip(arr.cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
         if img_np.ndim == 2:
             return cv2.cvtColor(img_np, cv2.COLOR_GRAY2BGR)
+        if img_np.shape[2] == 1:
+            return cv2.cvtColor(img_np[:, :, 0], cv2.COLOR_GRAY2BGR)
+        if img_np.shape[2] == 4:
+            return cv2.cvtColor(img_np, cv2.COLOR_RGBA2BGR)
         return cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
 
     @staticmethod
@@ -517,11 +542,16 @@ class PaintByNumberNode(io.ComfyNode):
             return None
         arr = t[0].cpu().numpy()
         if arr.ndim == 3:
-            arr = np.mean(arr, axis=2)
+            if arr.shape[2] == 1:
+                arr = arr[:, :, 0]
+            else:
+                arr = np.mean(arr[:, :, :3], axis=2)
         lineart = arr.astype(np.float32)
         vmin, vmax = lineart.min(), lineart.max()
         if vmax - vmin > 1e-6:
             lineart = (lineart - vmin) / (vmax - vmin)
+        else:
+            lineart = np.clip(lineart, 0.0, 1.0)
         return 1.0 - lineart if invert else lineart
 
     @staticmethod
@@ -529,11 +559,20 @@ class PaintByNumberNode(io.ComfyNode):
         """Decodes Segmentation map tensor based on format."""
         if t is None:
             return None
-        seg_arr = (t[0].cpu().numpy() * 255).astype(np.uint8)
+        seg_arr = np.clip(t[0].cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
         if fmt == "auto":
-            fmt = "grayscale" if seg_arr.ndim == 2 or seg_arr.shape[-1] == 1 else "rgb_packed"
+            if seg_arr.ndim == 2 or seg_arr.shape[-1] == 1:
+                fmt = "grayscale"
+            elif (
+                seg_arr.shape[-1] >= 3
+                and np.array_equal(seg_arr[:, :, 0], seg_arr[:, :, 1])
+                and np.array_equal(seg_arr[:, :, 0], seg_arr[:, :, 2])
+            ):
+                fmt = "grayscale"
+            else:
+                fmt = "rgb_packed"
 
-        if fmt == "grayscale":
+        if fmt == "grayscale" or seg_arr.ndim == 2 or seg_arr.shape[-1] < 3:
             res = seg_arr[:, :, 0] if seg_arr.ndim == 3 else seg_arr
             return res.astype(np.int32)
 

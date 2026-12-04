@@ -46,7 +46,7 @@ def install_comfyui_mocks():
                 return m
 
             @staticmethod
-            def Output(**kwargs):  # noqa: N802
+            def Output(*args, **kwargs):  # noqa: N802
                 return MagicMock()
 
         class MockHidden:

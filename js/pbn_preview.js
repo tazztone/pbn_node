@@ -22,6 +22,7 @@ app.registerExtension({
         container.classList.add("pbn-svg-preview-container");
         container.style.width = "100%";
         container.style.height = "100%";
+        container.style.minHeight = "200px";
         // Subtle background for visibility
         container.style.background = "var(--comfy-input-bg, rgba(0, 0, 0, 0.1))";
         container.style.borderRadius = "4px";
@@ -57,6 +58,10 @@ app.registerExtension({
       nodeType.prototype.onExecuted = function (message) {
         onExecuted?.apply(this, arguments);
 
+        if (!this.pbn_svg_container || !this.pbn_svg_img) {
+          return;
+        }
+
         if (message?.pbn_svg && Array.isArray(message.pbn_svg) && message.pbn_svg.length > 0) {
           // Reset styling
           this.pbn_svg_container.style.display = "flex";
@@ -75,7 +80,12 @@ app.registerExtension({
           });
 
           this.pbn_svg_img.onload = () => {
-             this.setDirtyCanvas(true, true);
+            const minSize = this.computeSize();
+            this.setSize([
+              Math.max(this.size[0], minSize[0]),
+              Math.max(this.size[1], minSize[1]),
+            ]);
+            this.setDirtyCanvas(true, true);
           };
 
           this.pbn_svg_img.onerror = () => {
@@ -84,7 +94,8 @@ app.registerExtension({
           };
 
           // Trigger image load
-          this.pbn_svg_img.src = api.api_base + "/view?" + params.toString();
+          const viewPath = "/view?" + params.toString();
+          this.pbn_svg_img.src = api.apiURL ? api.apiURL(viewPath) : (api.api_base || "") + viewPath;
         }
       };
     }
