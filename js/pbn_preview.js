@@ -8,14 +8,83 @@ import { api } from "../../scripts/api.js";
  * the generated SVG as a vector graphic using an <img> tag. This provides
  * a sharp, scalable preview alongside the pixel-based preview.
  */
+const PBN_PRESETS = {
+  fast: {
+    use_ciede2000: false,
+    use_palette_merge: true,
+    use_thin_cleanup: false,
+    use_shared_borders: false,
+    label_mode: "centroid",
+    use_bezier_smooth: false,
+    use_auto_albedo: false,
+  },
+  balanced: {
+    use_ciede2000: true,
+    use_palette_merge: true,
+    use_thin_cleanup: true,
+    use_shared_borders: true,
+    label_mode: "polylabel",
+    use_bezier_smooth: false,
+    use_auto_albedo: false,
+  },
+  portrait: {
+    use_ciede2000: true,
+    use_palette_merge: true,
+    use_thin_cleanup: true,
+    use_shared_borders: true,
+    label_mode: "polylabel",
+    use_bezier_smooth: false,
+    use_auto_albedo: true,
+  },
+};
+
+const PRESET_CONTROLLED_KEYS = Object.keys(PBN_PRESETS.balanced);
+
 app.registerExtension({
   name: "pbn.preview",
   async beforeRegisterNodeDef(nodeType, nodeData, app) {
     if (nodeData.name === "PaintByNumberNode") {
-      // 1. Hook onNodeCreated to initialize the preview container
+      // 1. Hook onNodeCreated to initialize the preview container and preset sync
       const onNodeCreated = nodeType.prototype.onNodeCreated;
       nodeType.prototype.onNodeCreated = function () {
         onNodeCreated?.apply(this, arguments);
+
+        // Bidirectional preset <-> advanced widget synchronization
+        const presetWidget = this.widgets?.find((w) => w.name === "preset");
+        if (presetWidget) {
+          const origPresetCb = presetWidget.callback;
+          presetWidget.callback = (value, ...rest) => {
+            origPresetCb?.call(presetWidget, value, ...rest);
+            const presetValues = PBN_PRESETS[value];
+            if (presetValues && this.widgets) {
+              this._pbnSyncingPreset = true;
+              try {
+                for (const [key, val] of Object.entries(presetValues)) {
+                  const w = this.widgets.find((item) => item.name === key);
+                  if (w && w.value !== val) {
+                    w.value = val;
+                  }
+                }
+              } finally {
+                this._pbnSyncingPreset = false;
+              }
+              this.setDirtyCanvas(true, true);
+            }
+          };
+
+          for (const key of PRESET_CONTROLLED_KEYS) {
+            const w = this.widgets?.find((item) => item.name === key);
+            if (!w) continue;
+            const origCb = w.callback;
+            w.callback = (value, ...rest) => {
+              origCb?.call(w, value, ...rest);
+              if (!this._pbnSyncingPreset && presetWidget.value !== "custom") {
+                presetWidget.value = "custom";
+                this.setDirtyCanvas(true, true);
+              }
+            };
+          }
+        }
 
         // Create a container for the SVG
         const container = document.createElement("div");

@@ -11,6 +11,7 @@ import torch
 from comfy_api.latest import ComfyAPISync, io
 
 from .backend.models import PerceptionInputs, ProcessingParameters
+from .backend.palette_chart import render_palette_chart
 from .pbn_pipeline import ImageProcessor
 from .pbn_renderer import PBNRenderer
 
@@ -282,6 +283,15 @@ class PaintByNumberNode(io.ComfyNode):
                 advanced=True,
                 tooltip="(Advanced) Size of the majority smoothing kernel (must be odd).",
             ),
+            io.Int.Input(
+                "min_region_size",
+                default=0,
+                min=0,
+                max=5000,
+                step=10,
+                advanced=True,
+                tooltip="(Advanced) Minimum region area in pixels. 0 = auto-scaled to image resolution.",
+            ),
         ]
 
     @classmethod
@@ -302,6 +312,11 @@ class PaintByNumberNode(io.ComfyNode):
                 "COLOR_COUNT",
                 display_name="Color Count",
                 tooltip="The total number of unique paint colors required for this template.",
+            ),
+            io.Image.Output(
+                "PALETTE_CHART",
+                display_name="Palette Chart",
+                tooltip="Printable numbered paint swatch key with hex and RGB codes.",
             ),
         ]
 
@@ -331,6 +346,7 @@ class PaintByNumberNode(io.ComfyNode):
         edge_influence=0.3,
         use_auto_albedo=False,
         smoothing_kernel_size=9,
+        min_region_size=0,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -348,6 +364,7 @@ class PaintByNumberNode(io.ComfyNode):
             output_mode=output_mode,
             use_auto_albedo=use_auto_albedo,
             smoothing_kernel_size=smoothing_kernel_size,
+            min_region_size=min_region_size if min_region_size > 0 else None,
         )
 
         # 2. Apply preset overrides via dataclasses.replace
@@ -358,6 +375,7 @@ class PaintByNumberNode(io.ComfyNode):
         result_images = []
         svg_contents = []
         color_counts = []
+        palette_charts = []
 
         api = ComfyAPISync()
         processor = ImageProcessor()
@@ -381,7 +399,7 @@ class PaintByNumberNode(io.ComfyNode):
                 else None
             )
 
-            result_tensor, svg_content, color_count = cls._execute_single(
+            result_tensor, svg_content, color_count, chart_tensor = cls._execute_single(
                 img_i,
                 lineart_i,
                 seg_i,
@@ -400,9 +418,20 @@ class PaintByNumberNode(io.ComfyNode):
             result_images.append(result_tensor)
             svg_contents.append(svg_content)
             color_counts.append(color_count)
+            palette_charts.append(chart_tensor)
 
         # 5. Finalize outputs
         final_image = torch.stack(result_images, dim=0)
+        # Pad palette charts vertically to max height across batch so torch.stack always succeeds
+        max_chart_h = max(c.shape[0] for c in palette_charts)
+        padded_charts = []
+        for chart in palette_charts:
+            if chart.shape[0] < max_chart_h:
+                pad = torch.ones((max_chart_h - chart.shape[0], chart.shape[1], chart.shape[2]), dtype=chart.dtype)
+                chart = torch.cat([chart, pad], dim=0)
+            padded_charts.append(chart)
+        final_palette_chart = torch.stack(padded_charts, dim=0)
+
         svg_results = cls._save_svg_batch(svg_contents)
 
         ui_output = {
@@ -413,7 +442,7 @@ class PaintByNumberNode(io.ComfyNode):
         out_svg = svg_contents[0]
         out_colors = color_counts[0]
 
-        return io.NodeOutput(final_image, out_svg, out_colors, ui=ui_output)
+        return io.NodeOutput(final_image, out_svg, out_colors, final_palette_chart, ui=ui_output)
 
     @classmethod
     def _execute_single(
@@ -478,7 +507,11 @@ class PaintByNumberNode(io.ComfyNode):
         result_rgb = cv2.cvtColor(result_bgr, cv2.COLOR_BGR2RGB)
         result_tensor = torch.from_numpy(result_rgb.astype(np.float32) / 255.0)
 
-        return result_tensor, result.svg_content, result.color_palette.color_count
+        chart_bgr = render_palette_chart(result.color_palette)
+        chart_rgb = cv2.cvtColor(chart_bgr, cv2.COLOR_BGR2RGB)
+        chart_tensor = torch.from_numpy(chart_rgb.astype(np.float32) / 255.0)
+
+        return result_tensor, result.svg_content, result.color_palette.color_count, chart_tensor
 
     @classmethod
     def _apply_preset(cls, params: ProcessingParameters, preset: str) -> ProcessingParameters:

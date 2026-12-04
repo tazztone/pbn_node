@@ -120,10 +120,12 @@ class TestPaintByNumberNode:
                 preset="fast",
             )
 
-        img_out, svg_out, count_out = out
+        img_out, svg_out, count_out, chart_out = out
         assert img_out.shape == (2, 128, 128, 3)
         assert isinstance(svg_out, str)
         assert isinstance(count_out, int)
+        assert chart_out.shape[0] == 2
+        assert chart_out.shape[2:] == (512, 3)
         assert len(out.ui["pbn_svg"]) == 2
 
     def test_rgba_and_out_of_range_tensor_decoding(self):
@@ -163,3 +165,37 @@ class TestPaintByNumberNode:
         )
         assert perception is not None
         assert perception.material_weight == pytest.approx(0.85)
+
+    def test_palette_chart_renderer_and_min_region_size_wiring(self, sample_image_tensor, temp_dir):
+        import torch
+        from pbn_node.backend.models import ColorPalette
+        from pbn_node.backend.palette_chart import render_palette_chart
+
+        # Normal palette chart
+        pal = ColorPalette(
+            colors=np.zeros((2, 3), dtype=np.float32),
+            hex_colors=["#ff0000", "#00ff00"],
+            color_count=2,
+        )
+        chart = render_palette_chart(pal, width=512)
+        assert chart.shape == (48 + 2 * 40 + 16, 512, 3)
+        assert chart.dtype == np.uint8
+        # First swatch center should be pure red in BGR -> (0, 0, 255)
+        assert np.array_equal(chart[48 + 20, 64 + 30], [0, 0, 255])
+
+        # Empty palette chart
+        empty_chart = render_palette_chart(ColorPalette(colors=np.zeros((0, 3)), hex_colors=[], color_count=0))
+        assert empty_chart.shape == (64, 512, 3)
+
+        # Batch with differing color counts stacks cleanly via vertical padding
+        solid = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+        batch_diff = torch.cat([sample_image_tensor, solid], dim=0)
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=batch_diff,
+                num_colors=4,
+                min_region_size=50,
+                preset="fast",
+            )
+        assert out[3].shape[0] == 2
+        assert out[3].shape[2:] == (512, 3)

@@ -18,8 +18,7 @@ def test_pbn_node_execute(sample_image_tensor):
 
     # Verify outputs
     # io.NodeOutput is mocked as a tuple-like object in conftest
-    # io.NodeOutput is mocked as a tuple-like object in conftest
-    image_out, svg_out, count_out = result
+    image_out, svg_out, count_out, chart_out = result
 
     assert isinstance(image_out, torch.Tensor)
     assert image_out.shape == sample_image_tensor.shape
@@ -27,6 +26,11 @@ def test_pbn_node_execute(sample_image_tensor):
     assert "<svg" in svg_out
     assert isinstance(count_out, int)
     assert count_out > 0
+    assert isinstance(chart_out, torch.Tensor)
+    assert chart_out.ndim == 4
+    assert chart_out.shape[0] == 1
+    assert chart_out.shape[2] == 512
+    assert chart_out.shape[3] == 3
 
 
 @pytest.mark.integration
