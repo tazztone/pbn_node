@@ -3,6 +3,7 @@ import dataclasses
 import hashlib
 import logging
 import os
+from typing import Any
 
 import cv2
 import folder_paths
@@ -19,7 +20,7 @@ from .pbn_renderer import PBNRenderer
 logger = logging.getLogger(__name__)
 
 # Preset configuration table
-PRESETS = {
+PRESETS: dict[str, dict[str, Any]] = {
     "fast": {
         "use_ciede2000": False,
         "use_palette_merge": True,

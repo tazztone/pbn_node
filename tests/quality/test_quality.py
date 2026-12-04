@@ -40,15 +40,15 @@ def test_region_quality_baseline(color_count):
     # and aggregation segmenter pipelines are optimized, these thresholds should
     # be tightened to converge toward < 0.30.
     expectations = {
-        8: {"max_speck_ratio": 0.82, "min_label_coverage": 0.58},
-        16: {"max_speck_ratio": 0.77, "min_label_coverage": 0.52},
-        24: {"max_speck_ratio": 0.74, "min_label_coverage": 0.48},
+        8: {"max_speck_ratio": 0.80, "min_label_coverage": 0.85},
+        16: {"max_speck_ratio": 0.74, "min_label_coverage": 0.85},
+        24: {"max_speck_ratio": 0.69, "min_label_coverage": 0.85},
     }
     exp = expectations[color_count]
 
     assert report.speck_ratio < exp["max_speck_ratio"], f"Too many specks: {report.speck_ratio:.1%}"
-    assert report.render_coverage > 0.95, f"Low visual render coverage: {report.render_coverage:.1%}"
-    assert report.fill_coverage > 0.90, f"Low geometric fill coverage: {report.fill_coverage:.1%}"
+    assert report.render_coverage > 0.99, f"Low visual render coverage: {report.render_coverage:.1%}"
+    assert report.fill_coverage > 0.97, f"Low geometric fill coverage: {report.fill_coverage:.1%}"
     assert report.label_coverage > exp["min_label_coverage"], f"Low label coverage: {report.label_coverage:.1%}"
     assert report.actual_color_count <= color_count
 

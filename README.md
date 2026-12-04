@@ -32,9 +32,10 @@ pbn_node/
 ├── pbn_renderer.py         # Raster output renderer
 ├── backend/
 │   ├── models.py           # Shared dataclasses (ProcessingParameters, PerceptionInputs, SVGResult)
+│   ├── palette_chart.py    # Printable numbered color swatch key renderer
 │   ├── preprocessing/      # Bilateral filter + Multiscale Retinex (auto-albedo)
-│   ├── quantization/       # K-Means + CIEDE2000 palette merge + budget split
-│   ├── segmentation/       # Vectorized majority filter + thin cleanup + shared borders
+│   ├── quantization/       # K-Means + CIEDE2000 LUT + palette merge + budget split
+│   ├── segmentation/       # Vectorized majority filter + thin cleanup + pixel-crack shared borders
 │   ├── vectorization/      # Visvalingam-Whyatt simplification + Catmull-Rom Bézier smoothing
 │   ├── labeling/           # Polylabel / centroid number placement
 │   └── svg_generation/     # Even-odd hole-preserving SVG + shared-border print output
@@ -64,6 +65,7 @@ The pipeline is fully decoupled: each stage (quantize → smooth → label → r
 | `material_weight` | FLOAT | Albedo influence over original photo during quantization |
 | `edge_influence` | FLOAT | Lineart bias on color quantization boundaries |
 | `use_auto_albedo` | BOOL | Auto-estimate shadow-free albedo when no external map is provided |
+| `min_region_size` | INT | Minimum region area in pixels (`0` = auto-scaled to image resolution) |
 
 ## Node Outputs
 
@@ -72,6 +74,7 @@ The pipeline is fully decoupled: each stage (quantize → smooth → label → r
 | `IMAGE` | IMAGE | Rendered raster template |
 | `SVG` | STRING | Raw SVG data (also previewed inline on the node) |
 | `COLOR_COUNT` | INT | Total unique colors in the final template |
+| `PALETTE_CHART` | IMAGE | Printable numbered paint swatch key with hex and RGB codes |
 
 ## Installation
 

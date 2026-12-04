@@ -18,6 +18,7 @@ from llm_review import LLMReviewer  # noqa: E402
 from metrics import QualityReport, analyze  # noqa: E402
 from pbn_node.backend.models import PerceptionInputs, ProcessingParameters  # noqa: E402
 from pbn_node.pbn_pipeline import ImageProcessor  # noqa: E402
+from pbn_node.pbn_renderer import PBNRenderer  # noqa: E402
 from visuals import img_to_b64  # noqa: E402
 
 
@@ -80,10 +81,23 @@ def process_scenario(
     params = ProcessingParameters(num_colors=run["colors"], perception=perception)
     result = processor.process_array(img, params)
 
+    h, w = img.shape[:2]
+    rendered_pbn = PBNRenderer().render(
+        result.cleaned_regions,
+        result.label_data,
+        result.color_palette,
+        w,
+        h,
+        mode="colored",
+        region_colors=result.region_colors,
+        shared_borders=result.shared_borders,
+        use_shared_borders=params.use_shared_borders,
+    )
+
     # Save images
     clean_name = run["name"].replace(" ", "_").replace("(", "").replace(")", "").lower()
     cv2.imwrite(str(OUT_DIR / f"{clean_name}_input.png"), img)
-    cv2.imwrite(str(OUT_DIR / f"{clean_name}_result.png"), result.quantized)
+    cv2.imwrite(str(OUT_DIR / f"{clean_name}_result.png"), rendered_pbn)
 
     if save_svgs:
         svg_path = OUT_DIR / f"{clean_name}.svg"
@@ -95,7 +109,7 @@ def process_scenario(
         lineart_for_metrics = edge_map.astype(np.float32) / 255.0
 
     report = analyze(result, img.shape, requested_colors=run["colors"], lineart=lineart_for_metrics)
-    return img, result.quantized, report
+    return img, rendered_pbn, report
 
 
 def resize_maintain_ar(image: np.ndarray, max_dim: int = 1024) -> np.ndarray:
@@ -192,7 +206,7 @@ def build_html_row(
                      title="Click to zoom">
             </div>
             <div class="img-container">
-                <label>QUANTIZED RESULT</label>
+                <label>PBN RESULT</label>
                 <img src="data:image/png;base64,{img_to_b64(thumb_out)}"
                      onclick="this.classList.toggle('zoom')"
                      title="Click to zoom">

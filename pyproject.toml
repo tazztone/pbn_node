@@ -33,7 +33,6 @@ warn_unused_configs = true
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 check_untyped_defs = true
-explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 module = [
@@ -46,9 +45,13 @@ module = [
     "kneed.*",
     "comfy_api.*",
     "folder_paths",
-    "bezier.*",
     "skimage.*",
     "scipy.*",
-    "pytest.*"
+    "pytest.*",
+    "mock_comfyui",
+    "bootstrap",
+    "metrics",
+    "visuals",
+    "llm_review"
 ]
 ignore_missing_imports = true

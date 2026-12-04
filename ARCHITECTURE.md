@@ -61,6 +61,7 @@ pbn_node/
 │
 ├── backend/
 │   ├── models.py             # ALL shared data contracts (dataclasses)
+│   ├── palette_chart.py      # Printable numbered swatch legend renderer
 │   │
 │   ├── preprocessing/
 │   │   ├── preprocessor.py       # Bilateral filter
@@ -163,8 +164,9 @@ Key behaviours:
 - **Lineart-influenced clustering**: The `edge_influence` weight biases cluster
   centroids away from lineart boundaries, improving color coherence at edges.
 
-Output: a `ColorPalette` and a quantized BGR image with pixel values snapped to
-palette colors.
+Output: a `ColorPalette`, a quantized BGR image with pixel values snapped to
+palette colors, and a precomputed `color_id_matrix` passed directly into Stage 4
+to avoid redundant CIEDE2000 recomputation.
 
 ### Stage 4 — Region Segmentation
 
@@ -172,17 +174,17 @@ This stage converts the quantized raster into discrete geometry.
 
 **Module:** `backend/segmentation/segmenter.py`
 
-Contiguous same-color blobs in the quantized image are identified and converted
-to Shapely `Polygon` objects. A vectorized majority-vote kernel
-(`smoothing_kernel_size × smoothing_kernel_size`) replaces each pixel's color
-with the most common color in its neighbourhood. This is fast and produces
-smooth, painterly regions.
+Contiguous same-color blobs are identified via `cv2.connectedComponentsWithStats`
+and converted to hole-preserving Shapely `Polygon` objects using bounding-box-cropped
+`cv2.findContours`. A vectorized majority-vote kernel (`smoothing_kernel_size ×
+smoothing_kernel_size`) replaces each pixel's color with the most common color in
+its neighbourhood.
 
 In both cases, `lineart_map` and `lineart_strength` are passed to the segmenter.
 The lineart edge weights act as a hard barrier in the smoothing kernel,
 preventing color bleeding across strong edges.
 
-After segmentation, a shared-border detection pass builds the `shared_borders`
+After segmentation, a 4-connected pixel-corner crack pass builds the `shared_borders`
 dict and `adjacency_graph` using vectorized NumPy scanning.
 
 Output: `RegionData` with all polygons, color assignments, shared borders, and
@@ -206,10 +208,12 @@ orchestrator.
 
 Output: `cleaned_regions` dict and an updated `region_colors` mapping.
 
-### Stage 6 — Label placement and SVG generation
+### Stage 6 — Label placement, palette finalization, and SVG generation
 
-
-This final stage determines label positions and assembles the vector document.
+This final stage prunes unused palette entries, sorts remaining colors perceptually
+(achromatics light-to-dark, then chromatics by LAB hue angle and lightness),
+determines label positions, and assembles the vector document. `PaintByNumberNode`
+also renders a 4th `PALETTE_CHART` output via `backend/palette_chart.py`.
 
 **Modules:** `backend/labeling/label_placer.py`,
 `backend/svg_generation/svg_generator.py`

@@ -43,6 +43,7 @@ def test_segment_single_color():
     segmenter = RegionSegmenter()
     region_data = segmenter.segment(img, colors)
 
+    assert region_data.segmented_matrix is not None
     assert region_data.segmented_matrix.shape == (10, 10)
     assert isinstance(region_data.region_colors, dict)
     assert np.max(region_data.segmented_matrix) == 1

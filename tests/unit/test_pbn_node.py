@@ -135,6 +135,7 @@ class TestPaintByNumberNode:
         rgba = torch.full((1, 16, 16, 4), 1.5, dtype=torch.float32)
         rgba[0, 0, 0, :3] = -0.2
         bgr = PaintByNumberNode._torch_to_bgr(rgba)
+        assert bgr is not None
         assert bgr.shape == (16, 16, 3)
         assert np.all(bgr[0, 0] == [0, 0, 0])
         assert np.all(bgr[1, 1] == [255, 255, 255])
@@ -143,12 +144,14 @@ class TestPaintByNumberNode:
         gray_seg = torch.zeros((1, 16, 16, 3), dtype=torch.float32)
         gray_seg[0, :8, :, :] = 2.0 / 255.0
         decoded = PaintByNumberNode._decode_segmentation(gray_seg, "auto")
+        assert decoded is not None
         assert decoded.dtype == np.int32
         assert decoded[0, 0] == 2
 
         # 1-channel segmentation with rgb_packed must not crash
         one_ch = torch.zeros((1, 16, 16, 1), dtype=torch.float32)
         decoded_1ch = PaintByNumberNode._decode_segmentation(one_ch, "rgb_packed")
+        assert decoded_1ch is not None
         assert decoded_1ch.shape == (16, 16)
 
     def test_use_auto_albedo_preserves_material_weight(self):

@@ -43,11 +43,11 @@ def test_quantize_fixed_k(sample_image_np):
 def test_auto_select_k_exception(sample_image_np):
     quantizer = ColorQuantizer()
 
-    # Bypass monochrome check to reach KneeLocator
-    quantizer.detect_monochrome = lambda img: False
-
-    # Mock KneeLocator to raise an Exception
-    with patch("pbn_node.backend.quantization.quantizer.KneeLocator", side_effect=Exception("Test Exception")):
+    # Bypass monochrome check to reach KneeLocator, and mock KneeLocator to raise an Exception
+    with (
+        patch.object(quantizer, "detect_monochrome", return_value=False),
+        patch("pbn_node.backend.quantization.quantizer.KneeLocator", side_effect=Exception("Test Exception")),
+    ):
         k = quantizer.auto_select_k(sample_image_np)
 
     expected_k = min((quantizer.min_k + quantizer.max_k) // 2, quantizer.k_cap)

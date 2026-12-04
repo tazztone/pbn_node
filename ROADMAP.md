@@ -21,14 +21,14 @@ perception-aware and content-aware system.
 | 7 | **Pairwise palette merge** | 🟢 High | 🟢 Low | ✅ Done | ★★★★★ |
 | 8 | **Flood fill O(n²) fix** | 🟢 Performance | 🟢 Trivial | ✅ Done | ★★★★★ |
 | 9 | **Vectorized adjacency scanning** | 🟡 Performance | 🟢 Low | ✅ Done | ★★★★☆ |
-| 10 | **Palette chart output** | 🟡 UX | 🟢 Low | 📅 Planned | ★★★★☆ |
+| 10 | **Palette chart output** | 🟡 UX | 🟢 Low | ✅ Done | ★★★★☆ |
 | 11 | **Palette merge defaults fix** | 🟡 UX | 🟢 Trivial | ✅ Done | ★★★★☆ |
 | 12 | **Lineart exclusion mask** | 🟡 Medium | 🟢 Low | ✅ Done | ★★★☆☆ |
 | 13 | **numbers_density parameter** | 🟡 Medium | 🟡 Moderate | 📅 Planned | ★★★☆☆ |
 | 14 | **Content-Aware Budget Split** | 🟢 High | 🟡 Moderate | ✅ Done | ★★★★☆ |
-| 15 | **Perceptual Palette Sorting** | 🟡 UX | 🟢 Low | 📅 Planned | ★★★☆☆ |
+| 15 | **Perceptual Palette Sorting** | 🟡 UX | 🟢 Low | ✅ Done | ★★★☆☆ |
 | 16 | **Label Collision Avoidance** | 🟡 UX | 🟡 Moderate | 📅 Planned | ★★★☆☆ |
-| 17 | **Exposed Clean-up Controls** | 🟢 Quality | 🟢 Trivial | 📅 Planned | ★★★★☆ |
+| 17 | **Exposed Clean-up Controls** | 🟢 Quality | 🟢 Trivial | ✅ Done | ★★★★☆ |
 | 18 | **Interactive Palette Controls**| 🟡 UX only | 🟠 Hard (frontend)| 📅 Planned | ★★★☆☆ |
 | 19 | **Sapiens / Normal SLIC** | 🟢 Transformative | 🟡 Moderate | 🗑️ Decomm. | ★★★★☆ |
 | 20 | **Modular Backend Refactor** | 🟢 Maintainability | 🟡 Moderate | ✅ Done | ★★★★★ |
