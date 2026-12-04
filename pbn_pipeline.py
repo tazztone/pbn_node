@@ -7,6 +7,7 @@ import numpy as np
 
 from .backend.labeling.label_placer import LabelPlacer
 from .backend.models import PerceptionInputs, ProcessingParameters, SVGResult
+from .backend.preprocessing.depth import extract_depth_edges
 from .backend.preprocessing.preprocessor import Preprocessor
 from .backend.preprocessing.retinex import multiscale_retinex
 from .backend.quantization.quantizer import ColorQuantizer
@@ -61,8 +62,8 @@ class ImageProcessor:
 
         try:
             preprocessed = self._stage_1_preprocessing(image_bgr, p, api)
-            perception, barrier_map, edge_map, edge_strength, seg_mask = self._stage_2_perception(
-                p, image_bgr.shape[:2], api
+            perception, barrier_map, edge_map, edge_strength, seg_mask, depth_map, depth_strength = (
+                self._stage_2_perception(p, image_bgr.shape[:2], api)
             )
 
             input_for_quantization = preprocessed
@@ -80,6 +81,8 @@ class ImageProcessor:
                 color_id_matrix=self.quantizer.last_color_id_matrix,
                 guide_map=guide_map,
                 segmentation_mask=seg_mask,
+                depth_map=depth_map,
+                depth_strength=depth_strength,
             )
 
             cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(
@@ -105,7 +108,11 @@ class ImageProcessor:
     def _stage_1_preprocessing(self, image_bgr: cv2.Mat, p: ProcessingParameters, api=None):
         logger.info("Stage 1/6: Preprocessing image")
         self._report_progress(api, 1, 6)
-        return self.preprocessor.preprocess(image_bgr, use_clahe=p.use_clahe)
+        depth = p.perception.depth if p.perception is not None else None
+        depth_strength = p.perception.depth_strength if p.perception is not None else 0.0
+        return self.preprocessor.preprocess(
+            image_bgr, use_clahe=p.use_clahe, depth=depth, depth_strength=depth_strength
+        )
 
     def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):
         logger.info("Stage 2/6: Analyzing image perception")
@@ -116,6 +123,8 @@ class ImageProcessor:
         lineart_map: np.ndarray | None = None
         lineart_strength = 0.0
         seg_mask: np.ndarray | None = None
+        depth_map: np.ndarray | None = None
+        depth_strength = 0.0
 
         if perception is not None:
             if perception.lineart is not None:
@@ -127,17 +136,29 @@ class ImageProcessor:
                 seg_mask = perception.segmentation_mask
                 if seg_mask.shape[:2] != (h, w):
                     seg_mask = cv2.resize(seg_mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST)
+            if perception.depth is not None and perception.depth_strength > 0.0:
+                depth_map = perception.depth.astype(np.float32, copy=False)
+                if depth_map.shape[:2] != (h, w):
+                    depth_map = cv2.resize(depth_map, (w, h), interpolation=cv2.INTER_LINEAR)
+                depth_strength = perception.depth_strength
 
         barrier_map: np.ndarray | None = None
         if lineart_map is not None and lineart_strength > 0:
             barrier_map = np.clip(lineart_map.astype(np.float32) * lineart_strength, 0.0, 1.0)
+        if depth_map is not None and depth_strength > 0:
+            depth_edges = extract_depth_edges(depth_map) * depth_strength
+            barrier_map = depth_edges if barrier_map is None else np.maximum(barrier_map, depth_edges)
         if seg_mask is not None:
             seg_edges = extract_segmentation_boundaries(seg_mask)
             barrier_map = seg_edges if barrier_map is None else np.maximum(barrier_map, seg_edges)
 
-        edge_map = barrier_map if seg_mask is not None else lineart_map
-        edge_strength = max(lineart_strength, 0.9 if seg_mask is not None else 0.0)
-        return perception, barrier_map, edge_map, edge_strength, seg_mask
+        edge_map = barrier_map if (seg_mask is not None or depth_map is not None) else lineart_map
+        edge_strength = max(
+            lineart_strength if lineart_map is not None else 0.0,
+            depth_strength if depth_map is not None else 0.0,
+            0.9 if seg_mask is not None else 0.0,
+        )
+        return perception, barrier_map, edge_map, edge_strength, seg_mask, depth_map, depth_strength
 
     def _stage_3_quantization(self, input_for_quantization, p: ProcessingParameters, perception, api=None):
         logger.info("Stage 3/6: Quantizing image colors")
@@ -172,6 +193,8 @@ class ImageProcessor:
         color_id_matrix=None,
         guide_map=None,
         segmentation_mask=None,
+        depth_map=None,
+        depth_strength: float = 0.0,
     ):
         logger.info("Stage 4/6: Segmenting regions")
         self._report_progress(api, 4, 6)
@@ -185,6 +208,8 @@ class ImageProcessor:
         self.segmenter.min_region_size = p.min_region_size
         self.segmenter.guide_map = guide_map
         self.segmenter.segmentation_mask = segmentation_mask
+        self.segmenter.depth_map = depth_map
+        self.segmenter.depth_strength = depth_strength
 
         return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 

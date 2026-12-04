@@ -10,6 +10,7 @@ from shapely.geometry import LineString, Polygon
 from skimage.color import deltaE_ciede2000
 
 from ..models import RegionData
+from ..preprocessing.depth import extract_depth_edges
 from ..utils.color import cv_to_std_lab
 from ..utils.filters import GuidedFilterGuide
 
@@ -31,6 +32,8 @@ class RegionSegmenter:
         min_region_size: int | None = None,
         guide_map: np.ndarray | None = None,
         segmentation_mask: np.ndarray | None = None,
+        depth_map: np.ndarray | None = None,
+        depth_strength: float = 0.0,
     ):
         """
         Initialize segmenter with configuration options.
@@ -48,6 +51,8 @@ class RegionSegmenter:
         self.min_region_size = min_region_size
         self.guide_map = guide_map
         self.segmentation_mask = segmentation_mask
+        self.depth_map = depth_map
+        self.depth_strength = depth_strength
 
     def _thin_region_cleanup(self, mat: np.ndarray, min_width: int) -> np.ndarray:
         """
@@ -150,8 +155,9 @@ class RegionSegmenter:
         attenuation: np.ndarray | None,
         guide_map: np.ndarray | None,
         valid_mask: np.ndarray | None = None,
+        depth_map: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Run majority voting (guided or box) on a 2D label block, optionally restricted to valid_mask."""
+        """Run majority voting (1-ch/2-ch guided or box) on a 2D label block, optionally restricted to valid_mask."""
         h, w = mat.shape
         unique_ids = np.unique(mat[valid_mask]) if valid_mask is not None else np.unique(mat)
         if len(unique_ids) <= 1:
@@ -170,7 +176,11 @@ class RegionSegmenter:
             weight_mask = attenuation
 
         gf: GuidedFilterGuide | None = None
-        if guide_map is not None:
+        if depth_map is not None and self.depth_strength > 0.0:
+            g1 = guide_map if guide_map is not None else np.zeros((h, w), dtype=np.float32)
+            eps2 = max(1e-4, 0.004 * (1.1 - self.depth_strength))
+            gf = GuidedFilterGuide(g1, radius=radius, eps1=0.025, guide2=depth_map, eps2=eps2)
+        elif guide_map is not None:
             gf = GuidedFilterGuide(guide_map, radius=radius, eps1=0.025)
 
         for i, val in enumerate(unique_ids):
@@ -218,12 +228,15 @@ class RegionSegmenter:
                     sub_valid = seg_mask[y0:y1, x0:x1] == seg_id
                     sub_att = attenuation[y0:y1, x0:x1] if attenuation is not None else None
                     sub_guide = self.guide_map[y0:y1, x0:x1] if self.guide_map is not None else None
-                    sub_out = self._smooth_plane_block(sub_mat, k_size, sub_att, sub_guide, valid_mask=sub_valid)
+                    sub_depth = self.depth_map[y0:y1, x0:x1] if self.depth_map is not None else None
+                    sub_out = self._smooth_plane_block(
+                        sub_mat, k_size, sub_att, sub_guide, valid_mask=sub_valid, depth_map=sub_depth
+                    )
                     smoothed[y0:y1, x0:x1][sub_valid] = sub_out[sub_valid]
             else:
-                smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map)
+                smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map, depth_map=self.depth_map)
         else:
-            smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map)
+            smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map, depth_map=self.depth_map)
 
         # Phase 1 refinement: preserve original colors at strong edges
         if self.edge_weight_map is not None and self.lineart_strength > 0:
@@ -272,6 +285,12 @@ class RegionSegmenter:
                 sub_edge = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
                 sub_seg = self.segmentation_mask[py0:py1, px0:px1] if self.segmentation_mask is not None else None
                 comp_seg = int(sub_seg[comp_mask][0]) if sub_seg is not None else None
+                sub_depth = (
+                    self.depth_map[py0:py1, px0:px1]
+                    if (self.depth_map is not None and self.depth_strength > 0.0)
+                    else None
+                )
+                comp_depth = float(np.mean(sub_depth[comp_mask])) if sub_depth is not None else None
 
                 neighbor_min_edge: dict[int, float] = {}
                 neighbor_counts: dict[int, int] = {}
@@ -289,7 +308,7 @@ class RegionSegmenter:
                     if not np.any(boundary):
                         continue
                     b_vals = nb_vals[boundary]
-                    if sub_edge is not None or sub_seg is not None:
+                    if sub_edge is not None or sub_seg is not None or sub_depth is not None:
                         if sub_edge is not None:
                             b_edges = np.maximum(sub_edge[src_slice][boundary], sub_edge[dst_slice][boundary]).astype(
                                 np.float32, copy=False
@@ -299,6 +318,11 @@ class RegionSegmenter:
                         if sub_seg is not None and comp_seg is not None:
                             nb_segs = sub_seg[dst_slice][boundary]
                             b_edges = b_edges + (nb_segs != comp_seg).astype(np.float32)
+                        if sub_depth is not None and comp_depth is not None:
+                            nb_depths = sub_depth[dst_slice][boundary]
+                            b_edges = b_edges + (
+                                np.abs(nb_depths - comp_depth) * float(self.depth_strength) * 2.0
+                            ).astype(np.float32)
                         for nv, ev in zip(b_vals, b_edges, strict=True):
                             nvi = int(nv)
                             evf = float(ev)
@@ -326,6 +350,13 @@ class RegionSegmenter:
         seg_mask = self.segmentation_mask
         split_by_seg = seg_mask is not None and len(np.unique(seg_mask)) <= 128
 
+        depth_barrier: np.ndarray | None = None
+        if not split_by_seg and self.depth_map is not None and self.depth_strength >= 0.3:
+            depth_edges = extract_depth_edges(self.depth_map)
+            split_thresh = max(0.35, 0.75 - 0.35 * self.depth_strength)
+            if float(np.max(depth_edges)) > split_thresh:
+                depth_barrier = depth_edges > split_thresh
+
         unique_colors = np.unique(mat)
         for color_id in unique_colors:
             if color_id == 0:
@@ -334,6 +365,66 @@ class RegionSegmenter:
             if split_by_seg and seg_mask is not None:
                 for seg_id in np.unique(seg_mask[color_mask]):
                     mask = (color_mask & (seg_mask == seg_id)).astype(np.uint8)
+                    num_labels, labels = cv2.connectedComponents(mask, connectivity=4)
+                    for i in range(1, num_labels):
+                        regions_matrix[labels == i] = next_region_id
+                        region_colors[next_region_id] = int(color_id) - 1
+                        next_region_id += 1
+            elif depth_barrier is not None and self.depth_map is not None and np.any(color_mask & depth_barrier):
+                interior = color_mask & (~depth_barrier)
+                num_labels, labels = cv2.connectedComponents(interior.astype(np.uint8), connectivity=4)
+                if num_labels > 1:
+                    comp_depths = np.zeros(num_labels, dtype=np.float32)
+                    for i in range(1, num_labels):
+                        comp_depths[i] = float(np.mean(self.depth_map[labels == i]))
+
+                    # Reassign barrier pixels within this color to their depth-closest adjacent component
+                    unassigned = color_mask & (labels == 0)
+                    for _ in range(4):
+                        if not np.any(unassigned):
+                            break
+                        best_lbl = np.zeros((h, w), dtype=np.int32)
+                        best_diff = np.full((h, w), np.inf, dtype=np.float32)
+                        for src_s, dst_s in (
+                            ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
+                            ((slice(1, None), slice(None)), (slice(None, -1), slice(None))),
+                            ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                            ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                        ):
+                            nb_l = labels[dst_s]
+                            valid = unassigned[src_s] & (nb_l > 0)
+                            if not np.any(valid):
+                                continue
+                            diff = np.abs(self.depth_map[src_s][valid] - comp_depths[nb_l[valid]])
+                            cur_best = best_diff[src_s][valid]
+                            improve = diff < cur_best
+                            if np.any(improve):
+                                ys_v, xs_v = np.where(valid)
+                                ys_i, xs_i = ys_v[improve], xs_v[improve]
+                                best_diff[src_s][ys_i, xs_i] = diff[improve]
+                                best_lbl[src_s][ys_i, xs_i] = nb_l[ys_i, xs_i]
+                        newly = unassigned & (best_lbl > 0)
+                        if not np.any(newly):
+                            break
+                        labels[newly] = best_lbl[newly]
+                        unassigned = color_mask & (labels == 0)
+
+                    for i in range(1, num_labels):
+                        comp_px = labels == i
+                        if np.any(comp_px):
+                            regions_matrix[comp_px] = next_region_id
+                            region_colors[next_region_id] = int(color_id) - 1
+                            next_region_id += 1
+
+                    # Fallback for any completely isolated barrier-only pixels (guarantees 100% coverage)
+                    if np.any(unassigned):
+                        rem_num, rem_labels = cv2.connectedComponents(unassigned.astype(np.uint8), connectivity=4)
+                        for i in range(1, rem_num):
+                            regions_matrix[rem_labels == i] = next_region_id
+                            region_colors[next_region_id] = int(color_id) - 1
+                            next_region_id += 1
+                else:
+                    mask = color_mask.astype(np.uint8)
                     num_labels, labels = cv2.connectedComponents(mask, connectivity=4)
                     for i in range(1, num_labels):
                         regions_matrix[labels == i] = next_region_id
@@ -519,6 +610,8 @@ class RegionSegmenter:
             self.segmentation_mask = cv2.resize(
                 self.segmentation_mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST
             )
+        if self.depth_map is not None and self.depth_map.shape[:2] != (h, w):
+            self.depth_map = cv2.resize(self.depth_map.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
 
         # High-quality PBNify-inspired segmentation
         if color_id_matrix is not None and color_id_matrix.shape == quantized.shape[:2]:

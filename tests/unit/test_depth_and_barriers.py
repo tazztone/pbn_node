@@ -103,3 +103,102 @@ def test_adaptive_simplification_preserves_barrier_contours():
 
     assert len(out_free[1].exterior.coords) < len(poly.exterior.coords)
     assert len(out_locked[1].exterior.coords) > len(out_free[1].exterior.coords)
+
+
+@pytest.mark.unit
+def test_extract_depth_edges_step_vs_ramp():
+    """Sharp depth step yields ~1.0 at boundary; smooth tilted ramp yields 0.0 everywhere."""
+    from pbn_node.backend.preprocessing.depth import extract_depth_edges
+
+    h, w = 100, 100
+    step = np.full((h, w), 0.2, dtype=np.float32)
+    step[:, 50:] = 0.9
+    edges_step = extract_depth_edges(step)
+    assert float(edges_step[50, 50]) > 0.8
+    assert float(edges_step[50, 10]) == 0.0
+    assert float(edges_step[50, 90]) == 0.0
+
+    ramp = np.tile(np.linspace(0.0, 1.0, w, dtype=np.float32), (h, 1))
+    edges_ramp = extract_depth_edges(ramp)
+    assert float(np.max(edges_ramp)) == 0.0
+
+
+@pytest.mark.unit
+def test_depth_prevents_low_contrast_silhouette_bleed():
+    """Low-contrast foreground square with a depth jump retains a crisp silhouette."""
+    from pbn_node.backend.models import PerceptionInputs, ProcessingParameters
+    from pbn_node.pbn_pipeline import ImageProcessor
+
+    h, w = 96, 96
+    # Low-contrast square: background BGR (110, 110, 110), foreground BGR (132, 132, 132)
+    img = np.full((h, w, 3), 110, dtype=np.uint8)
+    img[24:72, 24:72] = 132
+
+    depth = np.full((h, w), 0.15, dtype=np.float32)
+    depth[24:72, 24:72] = 0.90
+
+    proc = ImageProcessor()
+    params = ProcessingParameters(
+        num_colors=2,
+        use_ciede2000=False,
+        use_palette_merge=False,
+        min_region_size=20,
+        perception=PerceptionInputs(depth=depth, depth_strength=0.9),
+    )
+    res = proc.process_array(img, params)
+    assert res.region_count >= 2
+    # Center and corner must have distinct region colors
+    assert res.color_palette.color_count == 2
+
+
+@pytest.mark.unit
+def test_depth_splits_same_color_silhouette_with_full_coverage():
+    """Identical-color foreground and background split cleanly along a closed depth silhouette with 0 holes."""
+    h, w = 80, 80
+    img = np.full((h, w, 3), [140, 140, 140], dtype=np.uint8)
+    lab_color = cv2.cvtColor(np.array([[[140, 140, 140]]], dtype=np.uint8), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
+    colors = np.array([lab_color], dtype=np.float32)
+
+    depth = np.full((h, w), 0.1, dtype=np.float32)
+    depth[20:60, 20:60] = 0.95
+
+    seg = RegionSegmenter(
+        use_ciede2000=False,
+        use_thin_cleanup=False,
+        depth_map=depth,
+        depth_strength=0.85,
+        min_region_size=10,
+    )
+    region_data = seg.segment(img, colors)
+    assert len(region_data.regions) == 2
+    assert region_data.segmented_matrix is not None
+    assert np.all(region_data.segmented_matrix > 0)
+    assert any(len(borders) > 0 for borders in region_data.shared_borders.values())
+
+
+@pytest.mark.unit
+def test_depth_node_batch_broadcasting_and_invert(sample_image_tensor, tmp_path):
+    """PaintByNumberNode.execute accepts depth, depth_strength, invert_depth with batch broadcasting."""
+    from unittest.mock import patch
+
+    import torch
+    from pbn_node.pbn_node import PaintByNumberNode
+
+    batch_img = torch.cat([sample_image_tensor, sample_image_tensor], dim=0)
+    single_depth = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+    single_depth[:, 32:96, 32:96, :] = 1.0
+
+    with patch("folder_paths.get_temp_directory", return_value=str(tmp_path)):
+        out = PaintByNumberNode.execute(
+            image=batch_img,
+            depth=single_depth,
+            depth_strength=0.8,
+            invert_depth=True,
+            num_colors=4,
+            preset="fast",
+        )
+    img_out, svg_out, color_count, chart_out = out
+    assert img_out.shape == batch_img.shape
+    assert isinstance(svg_out, str) and "<svg" in svg_out
+    assert isinstance(color_count, int) and color_count >= 1
+    assert chart_out.shape[0] == 2

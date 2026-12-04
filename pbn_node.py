@@ -108,6 +108,32 @@ class PaintByNumberNode(io.ComfyNode):
                 advanced=True,
                 tooltip="(Advanced) Invert lineart edge map (enable for black lines on white background).",
             ),
+            io.Image.Input(
+                "depth",
+                optional=True,
+                tooltip=(
+                    "Optional depth map (e.g., DepthAnything V2, Marigold). Bright = near, dark = far. "
+                    "Enforces crisp, texture-free object silhouettes."
+                ),
+            ),
+            io.Float.Input(
+                "depth_strength",
+                default=0.7,
+                min=0.0,
+                max=1.0,
+                step=0.05,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) How strongly depth silhouettes guide preprocessing, region boundaries, "
+                    "and outline preservation."
+                ),
+            ),
+            io.Boolean.Input(
+                "invert_depth",
+                default=False,
+                advanced=True,
+                tooltip="(Advanced) Invert depth map (enable if near objects are dark instead of bright).",
+            ),
             io.Int.Input(
                 "num_colors",
                 default=24,
@@ -333,6 +359,9 @@ class PaintByNumberNode(io.ComfyNode):
         lineart=None,
         lineart_strength=0.7,
         invert_lineart=False,
+        depth=None,
+        depth_strength=0.7,
+        invert_depth=False,
         segmentation_format="auto",
         use_ciede2000=True,
         use_palette_merge=True,
@@ -399,6 +428,9 @@ class PaintByNumberNode(io.ComfyNode):
                 if segmentation is not None
                 else None
             )
+            depth_i = (
+                depth[min(i, depth.shape[0] - 1) : min(i, depth.shape[0] - 1) + 1] if depth is not None else None
+            )
 
             result_tensor, svg_content, color_count, chart_tensor = cls._execute_single(
                 img_i,
@@ -414,6 +446,9 @@ class PaintByNumberNode(io.ComfyNode):
                 edge_influence=edge_influence,
                 segmentation_format=segmentation_format,
                 invert_lineart=invert_lineart,
+                depth_t=depth_i,
+                depth_strength=depth_strength,
+                invert_depth=invert_depth,
             )
 
             result_images.append(result_tensor)
@@ -461,6 +496,9 @@ class PaintByNumberNode(io.ComfyNode):
         edge_influence,
         segmentation_format,
         invert_lineart,
+        depth_t=None,
+        depth_strength=0.7,
+        invert_depth=False,
     ):
         """Processes a single image frame."""
         h, w, _ = img_tensor.shape
@@ -476,6 +514,9 @@ class PaintByNumberNode(io.ComfyNode):
             segmentation_format=segmentation_format,
             invert_lineart=invert_lineart,
             use_auto_albedo=proc_params.use_auto_albedo,
+            depth_t=depth_t,
+            depth_strength=depth_strength,
+            invert_depth=invert_depth,
         )
 
         # Build per-frame params with frame-specific perception
@@ -534,12 +575,18 @@ class PaintByNumberNode(io.ComfyNode):
         segmentation_format: str,
         invert_lineart: bool,
         use_auto_albedo: bool = False,
+        depth_t: torch.Tensor | None = None,
+        depth_strength: float = 0.7,
+        invert_depth: bool = False,
     ) -> PerceptionInputs | None:
         """Decodes frame-specific input tensors into the PerceptionInputs structure."""
         lineart_np = cls._decode_lineart(lineart_t, invert_lineart)
         segmentation_np = cls._decode_segmentation(seg_t, segmentation_format)
+        depth_np = cls._decode_depth(depth_t, invert_depth)
 
-        has_perception = segmentation_np is not None or lineart_np is not None or use_auto_albedo
+        has_perception = (
+            segmentation_np is not None or lineart_np is not None or depth_np is not None or use_auto_albedo
+        )
 
         if not has_perception:
             return None
@@ -549,6 +596,8 @@ class PaintByNumberNode(io.ComfyNode):
             segmentation_mask=segmentation_np,
             lineart=lineart_np,
             lineart_strength=lineart_strength,
+            depth=depth_np,
+            depth_strength=depth_strength,
             subject_priority=subject_priority,
             material_weight=material_weight,
             edge_influence=edge_influence,
@@ -587,6 +636,11 @@ class PaintByNumberNode(io.ComfyNode):
         else:
             lineart = np.clip(lineart, 0.0, 1.0)
         return 1.0 - lineart if invert else lineart
+
+    @staticmethod
+    def _decode_depth(t: torch.Tensor | None, invert: bool) -> np.ndarray | None:
+        """Decodes Depth map tensor to [0, 1] grayscale float32 (bright = near)."""
+        return PaintByNumberNode._decode_lineart(t, invert)
 
     @staticmethod
     def _decode_segmentation(t: torch.Tensor | None, fmt: str) -> np.ndarray | None:
