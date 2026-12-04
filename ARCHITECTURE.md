@@ -64,17 +64,18 @@ pbn_node/
 │   ├── palette_chart.py      # Printable numbered swatch legend renderer
 │   │
 │   ├── preprocessing/
-│   │   ├── preprocessor.py       # Bilateral filter
+│   │   ├── preprocessor.py       # Bilateral + depth-guided silhouette filter
+│   │   ├── depth.py              # Depth silhouettes, depth creases, normal edges
 │   │   ├── retinex.py            # Multiscale Retinex (auto-albedo)
 │   │
 │   ├── quantization/
-│   │   └── quantizer.py          # K-means + CIEDE2000 palette merge
+│   │   └── quantizer.py          # K-means (with depth priority) + CIEDE2000 palette merge
 │   │
 │   ├── segmentation/
-│   │   └── segmenter.py          # Majority-filter region building
+│   │   └── segmenter.py          # Joint guided smoothing, seg/depth barriers, shared borders
 │   │
 │   ├── vectorization/
-│   │   └── vectorizer.py         # Contour tracing, Bézier smoothing, speckle removal
+│   │   └── vectorizer.py         # Barrier-adaptive VW simplification, Bézier smoothing
 │   │
 │   ├── svg_generation/
 │   │   └── svg_generator.py      # Shared-border SVG path assembly
@@ -83,7 +84,8 @@ pbn_node/
 │   │   └── label_placer.py       # Polylabel / centroid number placement
 │   │
 │   └── utils/
-│       └── color.py              # LAB ↔ hex conversion helpers
+│       ├── color.py              # LAB ↔ hex conversion & perceptual palette sorting
+│       └── filters.py            # O(N) 1-ch/2-ch guided filter & segmentation boundaries
 │
 ├── js/                       # ComfyUI frontend extension (SVG preview widget)
 │

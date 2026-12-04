@@ -33,6 +33,7 @@ perception-aware and content-aware system.
 | 19 | **Sapiens / Normal SLIC** | 🟢 Transformative | 🟡 Moderate | 🗑️ Decomm. | ★★★★☆ |
 | 20 | **Modular Backend Refactor** | 🟢 Maintainability | 🟡 Moderate | ✅ Done | ★★★★★ |
 | 21 | **Quality Feedback Loop** | 🟢 Quality Control | 🟢 Low | ✅ Done | ★★★★☆ |
+| 22 | **Depth & Normal Guided Outlines** | 🟢 High | 🟡 Moderate | ✅ Done | ★★★★★ |
 
 ---
 

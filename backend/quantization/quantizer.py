@@ -92,9 +92,12 @@ class ColorQuantizer:
         k: int,
         albedo: np.ndarray | None = None,
         material_weight: float = 0.5,
+        depth: np.ndarray | None = None,
+        depth_priority: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Perform K-means clustering in LAB color space with optional albedo blending.
+        Perform K-means clustering in LAB color space with optional albedo blending
+        and foreground depth weighting.
         Returns (quantized_bgr, centers_lab, labels_1d).
         """
         # Convert BGR to LAB
@@ -114,6 +117,13 @@ class ColorQuantizer:
 
         # Add a small base weight
         weights = chroma + 10.0
+
+        # Boost foreground weights when depth map is supplied
+        if depth is not None and depth_priority > 0.0:
+            d = depth.astype(np.float32, copy=False)
+            if d.shape[:2] != (h, w):
+                d = cv2.resize(d, (w, h), interpolation=cv2.INTER_LINEAR)
+            weights = weights * (1.0 + float(depth_priority) * np.clip(d.reshape(-1), 0.0, 1.0))
 
         # Deterministic subsampling for fast K-means fitting on large images
         if len(fit_pixels) > self.max_fit_pixels:
@@ -369,9 +379,20 @@ class ColorQuantizer:
 
         albedo = perception.albedo if perception else None
         material_weight = perception.material_weight if perception else 0.5
+        depth = perception.depth if (perception and perception.depth_strength > 0.0) else None
+        depth_priority = (
+            max(0.0, perception.subject_priority - 1.0) * 0.5 * perception.depth_strength
+            if (perception is not None and depth is not None)
+            else 0.0
+        )
 
         quantized_image, centers_lab, labels = self._kmeans_lab_with_labels(
-            input_image, k, albedo=albedo, material_weight=material_weight
+            input_image,
+            k,
+            albedo=albedo,
+            material_weight=material_weight,
+            depth=depth,
+            depth_priority=depth_priority,
         )
 
         # Perceptual palette merge: merge pairs closer than ciede2000_merge_thresh

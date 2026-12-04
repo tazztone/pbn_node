@@ -54,9 +54,14 @@ The pipeline is fully decoupled: each stage (quantize → smooth → label → r
 | Input | Type | Description |
 |---|---|---|
 | `image` | IMAGE | Input image tensor |
-| `segmentation` | IMAGE (optional) | Mask/segmentation map — proportional color budget allocation |
+| `segmentation` | IMAGE (optional) | Mask/segmentation map — proportional color budget allocation and hard Stage 4 object boundaries |
 | `lineart` | IMAGE (optional) | Edge map (Canny, HED) — prevents color bleeding across boundaries |
 | `invert_lineart` | BOOL | Invert lineart edge map (enable for black lines on white background) |
+| `depth` | IMAGE (optional) | Depth map (DepthAnything V2, Marigold) — texture-free silhouettes, depth-guided filtering, and foreground color priority |
+| `depth_strength` | FLOAT | Strength of depth silhouette guidance (`0.0`–`1.0`, default `0.7`) |
+| `invert_depth` | BOOL | Invert depth map (enable if near objects are dark instead of bright) |
+| `normals` | IMAGE (optional) | Surface normal map (DSINE, BAE, Marigold Normals) — preserves geometric creases where depth is continuous |
+| `normals_strength` | FLOAT | Strength of surface normal crease preservation (`0.0`–`1.0`, default `0.5`) |
 | `num_colors` | INT | Color clusters (0 = auto-detect) |
 | `simplification` | FLOAT | Contour simplification factor (0.5–2.0) |
 | `output_mode` | ENUM | `colored` / `outline` / `quantized` / `print_svg` |

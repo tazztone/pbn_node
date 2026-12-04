@@ -202,3 +202,99 @@ def test_depth_node_batch_broadcasting_and_invert(sample_image_tensor, tmp_path)
     assert isinstance(svg_out, str) and "<svg" in svg_out
     assert isinstance(color_count, int) and color_count >= 1
     assert chart_out.shape[0] == 2
+
+
+@pytest.mark.unit
+def test_extract_normal_edges_detects_90deg_crease():
+    """Flat normal plane gives 0.0; 90-degree dihedral normal fold gives ~1.0 along crease."""
+    from pbn_node.backend.preprocessing.depth import extract_normal_edges
+
+    h, w = 64, 64
+    flat = np.full((h, w, 3), [0.5, 0.5, 1.0], dtype=np.float32)
+    assert float(np.max(extract_normal_edges(flat))) == 0.0
+
+    fold = flat.copy()
+    fold[:, 32:] = [1.0, 0.5, 0.5]  # +X normal vs +Z normal (90 degrees)
+    edges = extract_normal_edges(fold)
+    assert float(edges[32, 31]) > 0.8
+    assert float(edges[32, 32]) > 0.8
+    assert float(edges[32, 10]) == 0.0
+
+
+@pytest.mark.unit
+def test_extract_depth_creases_detects_v_fold():
+    """V-shaped continuous depth roof produces crease peak along ridge while flat halves stay low."""
+    from pbn_node.backend.preprocessing.depth import extract_depth_creases
+
+    h, w = 80, 80
+    xs = np.linspace(0.0, 1.0, w, dtype=np.float32)
+    # Continuous V-fold peaking at x=40
+    roof = np.tile(1.0 - np.abs(xs - 0.5) * 2.0, (h, 1))
+    creases = extract_depth_creases(roof)
+    assert float(np.max(creases[40, 37:43])) > 0.5
+    assert float(creases[40, 10]) < 0.1
+    assert float(creases[40, 70]) < 0.1
+
+
+@pytest.mark.unit
+def test_depth_foreground_priority_allocates_more_colors():
+    """Tight color budget with foreground depth priority preserves foreground color fidelity."""
+    from pbn_node.backend.models import PerceptionInputs
+    from pbn_node.backend.quantization.quantizer import ColorQuantizer
+
+    h, w = 80, 80
+    # Background (left 75%): 3 distinct blues/greens; Foreground (right 25%): 3 distinct reds/yellows
+    img = np.zeros((h, w, 3), dtype=np.uint8)
+    img[:27, :60] = [200, 40, 20]
+    img[27:54, :60] = [40, 200, 20]
+    img[54:, :60] = [200, 200, 20]
+    img[:27, 60:] = [20, 20, 230]
+    img[27:54, 60:] = [20, 140, 240]
+    img[54:, 60:] = [180, 30, 220]
+
+    depth = np.zeros((h, w), dtype=np.float32)
+    depth[:, 60:] = 1.0
+
+    q_base = ColorQuantizer(use_palette_merge=False, use_ciede2000=False)
+    quant_base, _ = q_base.quantize(img, num_colors=4, perception=None)
+
+    q_depth = ColorQuantizer(use_palette_merge=False, use_ciede2000=False)
+    perc = PerceptionInputs(depth=depth, depth_strength=1.0, subject_priority=5.0)
+    quant_depth, _ = q_depth.quantize(img, num_colors=4, perception=perc)
+
+    # Foreground reconstruction error should be lower or equal when foreground depth priority is active
+    err_base = float(np.mean(np.abs(img[:, 60:].astype(np.float32) - quant_base[:, 60:].astype(np.float32))))
+    err_depth = float(np.mean(np.abs(img[:, 60:].astype(np.float32) - quant_depth[:, 60:].astype(np.float32))))
+    assert err_depth <= err_base
+
+
+@pytest.mark.unit
+def test_normals_end_to_end_node_execution(sample_image_tensor, tmp_path):
+    """PaintByNumberNode.execute runs cleanly with normals, depth, and lineart combined."""
+    from unittest.mock import patch
+
+    import torch
+    from pbn_node.pbn_node import PaintByNumberNode
+
+    depth_t = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+    depth_t[:, 32:96, 32:96, :] = 1.0
+    normals_t = torch.full((1, 128, 128, 3), 0.5, dtype=torch.float32)
+    normals_t[:, :, :, 2] = 1.0
+    normals_t[:, :, 64:, 0] = 1.0
+    normals_t[:, :, 64:, 2] = 0.5
+
+    with patch("folder_paths.get_temp_directory", return_value=str(tmp_path)):
+        out = PaintByNumberNode.execute(
+            image=sample_image_tensor,
+            depth=depth_t,
+            depth_strength=0.7,
+            normals=normals_t,
+            normals_strength=0.6,
+            num_colors=4,
+            preset="balanced",
+        )
+    img_out, svg_out, color_count, chart_out = out
+    assert img_out.shape == sample_image_tensor.shape
+    assert isinstance(svg_out, str) and "<svg" in svg_out
+    assert color_count >= 1
+    assert chart_out.shape[0] == 1

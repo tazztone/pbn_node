@@ -21,6 +21,8 @@ class PerceptionInputs:
     lineart_strength: float = 0.7  # segmentation boundary hardness [0,1]
     depth: np.ndarray | None = None  # [H,W] float32 [0,1] depth map (bright = near)
     depth_strength: float = 0.7  # depth silhouette influence [0,1]
+    normals: np.ndarray | None = None  # [H,W,3] float32 [0,1] tangent-space normal map
+    normals_strength: float = 0.5  # surface normal crease influence [0,1]
     background_ids: list[int] = field(default_factory=lambda: [0])
     subject_priority: float = 2.0
     edge_influence: float = 0.3  # quantizer: weight of lineart edges on albedo blend [0,1]
@@ -37,6 +39,8 @@ class PerceptionInputs:
             raise ValueError("lineart_strength must be between 0.0 and 1.0")
         if not (0.0 <= self.depth_strength <= 1.0):
             raise ValueError("depth_strength must be between 0.0 and 1.0")
+        if not (0.0 <= self.normals_strength <= 1.0):
+            raise ValueError("normals_strength must be between 0.0 and 1.0")
 
 
 @dataclass

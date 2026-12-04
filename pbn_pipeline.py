@@ -7,7 +7,7 @@ import numpy as np
 
 from .backend.labeling.label_placer import LabelPlacer
 from .backend.models import PerceptionInputs, ProcessingParameters, SVGResult
-from .backend.preprocessing.depth import extract_depth_edges
+from .backend.preprocessing.depth import extract_depth_creases, extract_depth_edges, extract_normal_edges
 from .backend.preprocessing.preprocessor import Preprocessor
 from .backend.preprocessing.retinex import multiscale_retinex
 from .backend.quantization.quantizer import ColorQuantizer
@@ -125,6 +125,8 @@ class ImageProcessor:
         seg_mask: np.ndarray | None = None
         depth_map: np.ndarray | None = None
         depth_strength = 0.0
+        normals_map: np.ndarray | None = None
+        normals_strength = 0.0
 
         if perception is not None:
             if perception.lineart is not None:
@@ -141,6 +143,11 @@ class ImageProcessor:
                 if depth_map.shape[:2] != (h, w):
                     depth_map = cv2.resize(depth_map, (w, h), interpolation=cv2.INTER_LINEAR)
                 depth_strength = perception.depth_strength
+            if perception.normals is not None and perception.normals_strength > 0.0:
+                normals_map = perception.normals.astype(np.float32, copy=False)
+                if normals_map.shape[:2] != (h, w):
+                    normals_map = cv2.resize(normals_map, (w, h), interpolation=cv2.INTER_LINEAR)
+                normals_strength = perception.normals_strength
 
         barrier_map: np.ndarray | None = None
         if lineart_map is not None and lineart_strength > 0:
@@ -148,14 +155,22 @@ class ImageProcessor:
         if depth_map is not None and depth_strength > 0:
             depth_edges = extract_depth_edges(depth_map) * depth_strength
             barrier_map = depth_edges if barrier_map is None else np.maximum(barrier_map, depth_edges)
+        if normals_map is not None and normals_strength > 0:
+            normal_edges = extract_normal_edges(normals_map) * normals_strength
+            barrier_map = normal_edges if barrier_map is None else np.maximum(barrier_map, normal_edges)
+        elif depth_map is not None and depth_strength > 0:
+            crease_edges = extract_depth_creases(depth_map) * (0.35 * depth_strength)
+            barrier_map = crease_edges if barrier_map is None else np.maximum(barrier_map, crease_edges)
         if seg_mask is not None:
             seg_edges = extract_segmentation_boundaries(seg_mask)
             barrier_map = seg_edges if barrier_map is None else np.maximum(barrier_map, seg_edges)
 
-        edge_map = barrier_map if (seg_mask is not None or depth_map is not None) else lineart_map
+        has_structural = seg_mask is not None or depth_map is not None or normals_map is not None
+        edge_map = barrier_map if has_structural else lineart_map
         edge_strength = max(
             lineart_strength if lineart_map is not None else 0.0,
             depth_strength if depth_map is not None else 0.0,
+            normals_strength if normals_map is not None else 0.0,
             0.9 if seg_mask is not None else 0.0,
         )
         return perception, barrier_map, edge_map, edge_strength, seg_mask, depth_map, depth_strength
