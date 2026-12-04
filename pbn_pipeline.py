@@ -3,6 +3,7 @@ import logging
 import time
 
 import cv2
+import numpy as np
 
 from .backend.labeling.label_placer import LabelPlacer
 from .backend.models import PerceptionInputs, ProcessingParameters, SVGResult
@@ -12,6 +13,7 @@ from .backend.quantization.quantizer import ColorQuantizer
 from .backend.segmentation.segmenter import RegionSegmenter
 from .backend.svg_generation.svg_generator import SVGGenerator
 from .backend.utils.color import prune_and_sort_palette
+from .backend.utils.filters import extract_segmentation_boundaries
 from .backend.vectorization.vectorizer import Vectorizer
 
 # Configure logging
@@ -59,12 +61,15 @@ class ImageProcessor:
 
         try:
             preprocessed = self._stage_1_preprocessing(image_bgr, p, api)
-            perception, lineart_map, edge_map, edge_strength = self._stage_2_perception(p, api)
+            perception, barrier_map, edge_map, edge_strength, seg_mask = self._stage_2_perception(
+                p, image_bgr.shape[:2], api
+            )
 
             input_for_quantization = preprocessed
 
             quantized, palette, p = self._stage_3_quantization(input_for_quantization, p, perception, api)
 
+            guide_map = cv2.cvtColor(preprocessed, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
             region_data = self._stage_4_segmentation(
                 quantized,
                 palette,
@@ -73,16 +78,20 @@ class ImageProcessor:
                 p,
                 api,
                 color_id_matrix=self.quantizer.last_color_id_matrix,
+                guide_map=guide_map,
+                segmentation_mask=seg_mask,
             )
 
-            cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(region_data, p, api)
+            cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(
+                region_data, p, api, barrier_map=barrier_map
+            )
 
             return self._stage_6_finalization(
                 cleaned_regions,
                 renumbered_colors,
                 renumbered_borders,
                 quantized,
-                lineart_map,
+                barrier_map,
                 palette,
                 p,
                 start_time,
@@ -98,17 +107,37 @@ class ImageProcessor:
         self._report_progress(api, 1, 6)
         return self.preprocessor.preprocess(image_bgr, use_clahe=p.use_clahe)
 
-    def _stage_2_perception(self, p: ProcessingParameters, api=None):
+    def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):
         logger.info("Stage 2/6: Analyzing image perception")
         self._report_progress(api, 2, 6)
+        h, w = image_shape
         perception = p.perception
-        lineart_map = perception.lineart if perception else None
-        lineart_strength = perception.lineart_strength if perception else 0.0
 
-        # Use lineart map as edge map
-        edge_map = lineart_map
-        edge_strength = lineart_strength
-        return perception, lineart_map, edge_map, edge_strength
+        lineart_map: np.ndarray | None = None
+        lineart_strength = 0.0
+        seg_mask: np.ndarray | None = None
+
+        if perception is not None:
+            if perception.lineart is not None:
+                lineart_map = perception.lineart
+                if lineart_map.shape[:2] != (h, w):
+                    lineart_map = cv2.resize(lineart_map, (w, h), interpolation=cv2.INTER_LINEAR)
+                lineart_strength = perception.lineart_strength
+            if perception.segmentation_mask is not None:
+                seg_mask = perception.segmentation_mask
+                if seg_mask.shape[:2] != (h, w):
+                    seg_mask = cv2.resize(seg_mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST)
+
+        barrier_map: np.ndarray | None = None
+        if lineart_map is not None and lineart_strength > 0:
+            barrier_map = np.clip(lineart_map.astype(np.float32) * lineart_strength, 0.0, 1.0)
+        if seg_mask is not None:
+            seg_edges = extract_segmentation_boundaries(seg_mask)
+            barrier_map = seg_edges if barrier_map is None else np.maximum(barrier_map, seg_edges)
+
+        edge_map = barrier_map if seg_mask is not None else lineart_map
+        edge_strength = max(lineart_strength, 0.9 if seg_mask is not None else 0.0)
+        return perception, barrier_map, edge_map, edge_strength, seg_mask
 
     def _stage_3_quantization(self, input_for_quantization, p: ProcessingParameters, perception, api=None):
         logger.info("Stage 3/6: Quantizing image colors")
@@ -133,7 +162,16 @@ class ImageProcessor:
         return quantized, palette, p
 
     def _stage_4_segmentation(
-        self, quantized, palette, edge_map, edge_strength, p: ProcessingParameters, api=None, color_id_matrix=None
+        self,
+        quantized,
+        palette,
+        edge_map,
+        edge_strength,
+        p: ProcessingParameters,
+        api=None,
+        color_id_matrix=None,
+        guide_map=None,
+        segmentation_mask=None,
     ):
         logger.info("Stage 4/6: Segmenting regions")
         self._report_progress(api, 4, 6)
@@ -145,25 +183,35 @@ class ImageProcessor:
         self.segmenter.lineart_strength = edge_strength
         self.segmenter.smoothing_kernel_size = p.smoothing_kernel_size
         self.segmenter.min_region_size = p.min_region_size
+        self.segmenter.guide_map = guide_map
+        self.segmenter.segmentation_mask = segmentation_mask
 
         return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 
-    def _stage_5_vectorization(self, region_data, p: ProcessingParameters, api=None):
+    def _stage_5_vectorization(self, region_data, p: ProcessingParameters, api=None, barrier_map=None):
         logger.info("Stage 5/6: Vectorizing regions")
         self._report_progress(api, 5, 6)
         self.vectorizer.use_bezier_smooth = p.use_bezier_smooth
-        vectorized_regions = self.vectorizer.vectorize(region_data, p.simplification)
+        vectorized_regions = self.vectorizer.vectorize(region_data, p.simplification, barrier_map=barrier_map)
 
         cleaned_regions = vectorized_regions
         updated_region_colors = dict(region_data.region_colors)
 
-        # Simplify shared borders to align with simplified polygons
+        # Simplify shared borders to align with simplified polygons (adaptively when barrier_map is present)
         simplified_borders = {}
         if region_data.shared_borders:
+            bh, bw = barrier_map.shape[:2] if barrier_map is not None else (0, 0)
             for rid, borders in region_data.shared_borders.items():
                 simp_list = []
                 for line in borders:
-                    simp_line = line.simplify(p.simplification, preserve_topology=True)
+                    tol = p.simplification
+                    if barrier_map is not None and bh > 0 and bw > 0:
+                        coords = np.asarray(line.coords, dtype=np.float32)
+                        xs = np.clip(np.rint(coords[:, 0]).astype(np.intp), 0, bw - 1)
+                        ys = np.clip(np.rint(coords[:, 1]).astype(np.intp), 0, bh - 1)
+                        score = float(np.mean(barrier_map[ys, xs]))
+                        tol = p.simplification * (1.35 - 0.85 * float(np.clip(score, 0.0, 1.0)))
+                    simp_line = line.simplify(tol, preserve_topology=True)
                     if not simp_line.is_empty and len(simp_line.coords) >= 2:
                         simp_list.append(simp_line)
                     elif len(line.coords) >= 2:

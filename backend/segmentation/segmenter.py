@@ -11,6 +11,7 @@ from skimage.color import deltaE_ciede2000
 
 from ..models import RegionData
 from ..utils.color import cv_to_std_lab
+from ..utils.filters import GuidedFilterGuide
 
 
 class RegionSegmenter:
@@ -28,6 +29,8 @@ class RegionSegmenter:
         lineart_strength: float = 0.0,
         smoothing_kernel_size: int = 9,
         min_region_size: int | None = None,
+        guide_map: np.ndarray | None = None,
+        segmentation_mask: np.ndarray | None = None,
     ):
         """
         Initialize segmenter with configuration options.
@@ -43,6 +46,8 @@ class RegionSegmenter:
         self.lineart_strength = lineart_strength
         self.smoothing_kernel_size = smoothing_kernel_size
         self.min_region_size = min_region_size
+        self.guide_map = guide_map
+        self.segmentation_mask = segmentation_mask
 
     def _thin_region_cleanup(self, mat: np.ndarray, min_width: int) -> np.ndarray:
         """
@@ -138,48 +143,90 @@ class RegionSegmenter:
 
         return closest_ids.reshape(h, w).astype(np.int32)
 
+    def _smooth_plane_block(
+        self,
+        mat: np.ndarray,
+        k_size: int,
+        attenuation: np.ndarray | None,
+        guide_map: np.ndarray | None,
+        valid_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Run majority voting (guided or box) on a 2D label block, optionally restricted to valid_mask."""
+        h, w = mat.shape
+        unique_ids = np.unique(mat[valid_mask]) if valid_mask is not None else np.unique(mat)
+        if len(unique_ids) <= 1:
+            return mat.copy()
+
+        counts = np.zeros((len(unique_ids), h, w), dtype=np.float32)
+        radius = max(1, (k_size - 1) // 2)
+        kernel = np.ones((k_size, k_size), dtype=np.float32)
+
+        weight_mask: np.ndarray | None = None
+        if valid_mask is not None:
+            weight_mask = valid_mask.astype(np.float32)
+            if attenuation is not None:
+                weight_mask = weight_mask * attenuation
+        elif attenuation is not None:
+            weight_mask = attenuation
+
+        gf: GuidedFilterGuide | None = None
+        if guide_map is not None:
+            gf = GuidedFilterGuide(guide_map, radius=radius, eps1=0.025)
+
+        for i, val in enumerate(unique_ids):
+            mask = (mat == val).astype(np.float32)
+            if weight_mask is not None:
+                mask = mask * weight_mask
+            if gf is not None:
+                counts[i] = gf.filter(mask)
+            else:
+                counts[i] = cv2.filter2D(mask, -1, kernel, borderType=cv2.BORDER_REFLECT)
+
+        idx = np.argmax(counts, axis=0)
+        return unique_ids[idx]
+
     def _smooth_pbnify_vectorized(self, mat: np.ndarray) -> np.ndarray:
         """
-        Vectorized implementation of pbnify's smooth function.
-        Uses majority voting in 9x9 neighborhoods.
+        Vectorized majority voting with optional guided edge-stopping and hard segmentation isolation.
         """
-        h, w = mat.shape
         unique_ids = np.unique(mat)
-
-        # If only one color, no smoothing needed
         if len(unique_ids) <= 1:
             return mat
 
-        counts = np.zeros((len(unique_ids), h, w), dtype=np.float32)
-
-        # Use user-provided kernel size, ensure it's odd and at least 3
         k_size = max(3, self.smoothing_kernel_size | 1)
-        kernel = np.ones((k_size, k_size), dtype=np.float32)
 
-        # Build per-pixel attenuation from lineart
-        # 1.0 = full vote, 0.0 = no vote (strong edge)
         attenuation = None
         if self.edge_weight_map is not None and self.lineart_strength > 0:
             attenuation = (1.0 - (self.edge_weight_map * self.lineart_strength)).astype(np.float32)
 
-        # For each color, count its neighbors in a 9x9 window
-        for i, val in enumerate(unique_ids):
-            mask = (mat == val).astype(np.float32)
-            if attenuation is not None:
-                mask *= attenuation  # edge pixels contribute less to neighbor votes
-            # Use OpenCV's filter2D for fast convolution
-            counts[i] = cv2.filter2D(mask, -1, kernel, borderType=cv2.BORDER_REFLECT)
-
-        # Get the ID with the maximum count at each pixel
-        idx = np.argmax(counts, axis=0)
-        smoothed = unique_ids[idx]
+        seg_mask = self.segmentation_mask
+        if seg_mask is not None:
+            unique_segs = np.unique(seg_mask)
+            if 1 < len(unique_segs) <= 128:
+                smoothed = mat.copy()
+                h, w = mat.shape
+                pad = max(1, (k_size - 1) // 2)
+                for seg_id in unique_segs:
+                    ys, xs = np.where(seg_mask == seg_id)
+                    if ys.size == 0:
+                        continue
+                    y0 = max(0, int(ys.min()) - pad)
+                    y1 = min(h, int(ys.max()) + pad + 1)
+                    x0 = max(0, int(xs.min()) - pad)
+                    x1 = min(w, int(xs.max()) + pad + 1)
+                    sub_mat = mat[y0:y1, x0:x1]
+                    sub_valid = seg_mask[y0:y1, x0:x1] == seg_id
+                    sub_att = attenuation[y0:y1, x0:x1] if attenuation is not None else None
+                    sub_guide = self.guide_map[y0:y1, x0:x1] if self.guide_map is not None else None
+                    sub_out = self._smooth_plane_block(sub_mat, k_size, sub_att, sub_guide, valid_mask=sub_valid)
+                    smoothed[y0:y1, x0:x1][sub_valid] = sub_out[sub_valid]
+            else:
+                smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map)
+        else:
+            smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map)
 
         # Phase 1 refinement: preserve original colors at strong edges
-        # This prevents the majority vote from 'eating' thin details on lines
         if self.edge_weight_map is not None and self.lineart_strength > 0:
-            # Scale threshold based on lineart_strength:
-            # strength 1.0 -> threshold 0.2 (very protective)
-            # strength 0.0 -> threshold 1.0 (no protection)
             threshold = 1.0 - (self.lineart_strength * 0.8)
             edge_mask = self.edge_weight_map > threshold
             smoothed[edge_mask] = mat[edge_mask]
@@ -223,6 +270,8 @@ class RegionSegmenter:
                 sub_mat = mat[py0:py1, px0:px1]
                 comp_mask = sub_labels == comp_id
                 sub_edge = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
+                sub_seg = self.segmentation_mask[py0:py1, px0:px1] if self.segmentation_mask is not None else None
+                comp_seg = int(sub_seg[comp_mask][0]) if sub_seg is not None else None
 
                 neighbor_min_edge: dict[int, float] = {}
                 neighbor_counts: dict[int, int] = {}
@@ -240,8 +289,16 @@ class RegionSegmenter:
                     if not np.any(boundary):
                         continue
                     b_vals = nb_vals[boundary]
-                    if sub_edge is not None:
-                        b_edges = np.maximum(sub_edge[src_slice][boundary], sub_edge[dst_slice][boundary])
+                    if sub_edge is not None or sub_seg is not None:
+                        if sub_edge is not None:
+                            b_edges = np.maximum(sub_edge[src_slice][boundary], sub_edge[dst_slice][boundary]).astype(
+                                np.float32, copy=False
+                            )
+                        else:
+                            b_edges = np.zeros(b_vals.shape, dtype=np.float32)
+                        if sub_seg is not None and comp_seg is not None:
+                            nb_segs = sub_seg[dst_slice][boundary]
+                            b_edges = b_edges + (nb_segs != comp_seg).astype(np.float32)
                         for nv, ev in zip(b_vals, b_edges, strict=True):
                             nvi = int(nv)
                             evf = float(ev)
@@ -266,16 +323,29 @@ class RegionSegmenter:
         region_colors = {}
         next_region_id = 1
 
+        seg_mask = self.segmentation_mask
+        split_by_seg = seg_mask is not None and len(np.unique(seg_mask)) <= 128
+
         unique_colors = np.unique(mat)
         for color_id in unique_colors:
             if color_id == 0:
                 continue
-            mask = (mat == color_id).astype(np.uint8)
-            num_labels, labels = cv2.connectedComponents(mask, connectivity=4)
-            for i in range(1, num_labels):
-                regions_matrix[labels == i] = next_region_id
-                region_colors[next_region_id] = int(color_id) - 1
-                next_region_id += 1
+            color_mask = mat == color_id
+            if split_by_seg and seg_mask is not None:
+                for seg_id in np.unique(seg_mask[color_mask]):
+                    mask = (color_mask & (seg_mask == seg_id)).astype(np.uint8)
+                    num_labels, labels = cv2.connectedComponents(mask, connectivity=4)
+                    for i in range(1, num_labels):
+                        regions_matrix[labels == i] = next_region_id
+                        region_colors[next_region_id] = int(color_id) - 1
+                        next_region_id += 1
+            else:
+                mask = color_mask.astype(np.uint8)
+                num_labels, labels = cv2.connectedComponents(mask, connectivity=4)
+                for i in range(1, num_labels):
+                    regions_matrix[labels == i] = next_region_id
+                    region_colors[next_region_id] = int(color_id) - 1
+                    next_region_id += 1
 
         return regions_matrix, region_colors
 
@@ -439,11 +509,16 @@ class RegionSegmenter:
         Returns:
             RegionData with segmented regions, borders, and adjacency graph
         """
-        # Centralized resizing of edge weight map
-        if self.edge_weight_map is not None:
-            h, w = quantized.shape[:2]
-            if self.edge_weight_map.shape[:2] != (h, w):
-                self.edge_weight_map = cv2.resize(self.edge_weight_map, (w, h), interpolation=cv2.INTER_LINEAR)
+        # Centralized resizing of perception maps
+        h, w = quantized.shape[:2]
+        if self.edge_weight_map is not None and self.edge_weight_map.shape[:2] != (h, w):
+            self.edge_weight_map = cv2.resize(self.edge_weight_map, (w, h), interpolation=cv2.INTER_LINEAR)
+        if self.guide_map is not None and self.guide_map.shape[:2] != (h, w):
+            self.guide_map = cv2.resize(self.guide_map, (w, h), interpolation=cv2.INTER_LINEAR)
+        if self.segmentation_mask is not None and self.segmentation_mask.shape[:2] != (h, w):
+            self.segmentation_mask = cv2.resize(
+                self.segmentation_mask.astype(np.int32), (w, h), interpolation=cv2.INTER_NEAREST
+            )
 
         # High-quality PBNify-inspired segmentation
         if color_id_matrix is not None and color_id_matrix.shape == quantized.shape[:2]:

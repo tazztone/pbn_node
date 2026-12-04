@@ -43,7 +43,12 @@ class Vectorizer:
         contours, _ = cv2.findContours(region_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         return cast(list[np.ndarray], contours)
 
-    def visvalingam_whyatt(self, contour: np.ndarray, tolerance: float) -> np.ndarray:
+    def visvalingam_whyatt(
+        self,
+        contour: np.ndarray,
+        tolerance: float,
+        vertex_weights: np.ndarray | None = None,
+    ) -> np.ndarray:
         """
         Apply Visvalingam-Whyatt algorithm for topology-preserving simplification.
 
@@ -54,30 +59,37 @@ class Vectorizer:
         Args:
             contour: Input contour as numpy array of shape (N, 1, 2) or (N, 2)
             tolerance: Minimum area threshold for point removal (in pixels²)
+            vertex_weights: Optional 1D array in [0, 1] weighting each vertex's importance
 
         Returns:
             Simplified contour
         """
         is_3d = len(contour.shape) == 3
         points = contour.reshape(-1, 2) if is_3d else contour.copy()
+        weights = vertex_weights
 
         # Strip duplicate closing vertex so vertex 0 and vertex n-1 don't form 0-area triangles
         if len(points) > 1 and np.array_equal(points[0], points[-1]):
             points = points[:-1]
+            if weights is not None and len(weights) > len(points):
+                weights = weights[:-1]
 
         # Need at least 3 points for a polygon
         n = len(points)
         if n < 3:
             return contour
 
-        def calculate_area(p1, p2, p3) -> float:
-            return float(abs(0.5 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]))))
+        def calculate_area(p1, p2, p3, idx: int) -> float:
+            raw = float(abs(0.5 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]))))
+            if weights is not None:
+                return raw * (1.0 + 3.0 * float(weights[idx]))
+            return raw
 
         prev_arr = [(i - 1) % n for i in range(n)]
         next_arr = [(i + 1) % n for i in range(n)]
         removed = [False] * n
         versions = [0] * n
-        areas = [calculate_area(points[prev_arr[i]], points[i], points[next_arr[i]]) for i in range(n)]
+        areas = [calculate_area(points[prev_arr[i]], points[i], points[next_arr[i]], i) for i in range(n)]
 
         heap = [(areas[i], i, 0) for i in range(n)]
         heapq.heapify(heap)
@@ -106,7 +118,7 @@ class Vectorizer:
             for nb in (prv, nxt):
                 if removed[nb]:
                     continue
-                new_area = calculate_area(points[prev_arr[nb]], points[nb], points[next_arr[nb]])
+                new_area = calculate_area(points[prev_arr[nb]], points[nb], points[next_arr[nb]], nb)
                 eff_area = max(new_area, area)
                 areas[nb] = eff_area
                 versions[nb] += 1
@@ -130,13 +142,28 @@ class Vectorizer:
         """
         return sum(polygon.area for polygon in regions.values())
 
-    def vectorize(self, region_data: RegionData, simplification: float) -> dict[int, Polygon]:
+    @staticmethod
+    def _sample_barrier_weights(coords: np.ndarray, barrier_map: np.ndarray | None) -> np.ndarray | None:
+        if barrier_map is None or len(coords) == 0:
+            return None
+        h, w = barrier_map.shape[:2]
+        xs = np.clip(np.rint(coords[:, 0]).astype(np.intp), 0, w - 1)
+        ys = np.clip(np.rint(coords[:, 1]).astype(np.intp), 0, h - 1)
+        return np.clip(barrier_map[ys, xs], 0.0, 1.0).astype(np.float32, copy=False)
+
+    def vectorize(
+        self,
+        region_data: RegionData,
+        simplification: float,
+        barrier_map: np.ndarray | None = None,
+    ) -> dict[int, Polygon]:
         """
         Complete vectorization pipeline.
 
         Args:
             region_data: RegionData from segmentation
             simplification: Tolerance for simplification (0.5-2.0 pixels)
+            barrier_map: Optional [H, W] float32 [0, 1] structural edge map for adaptive protection
 
         Returns:
             Dictionary of simplified polygons
@@ -156,7 +183,8 @@ class Vectorizer:
             try:
                 # Simplify exterior ring
                 ext_coords = np.array(polygon.exterior.coords)
-                simplified_ext = self.visvalingam_whyatt(ext_coords, tolerance_area)
+                ext_weights = self._sample_barrier_weights(ext_coords, barrier_map)
+                simplified_ext = self.visvalingam_whyatt(ext_coords, tolerance_area, vertex_weights=ext_weights)
                 if self.use_bezier_smooth and len(simplified_ext) > 3:
                     simplified_ext = self._apply_bezier_smoothing(simplified_ext)
 
@@ -168,7 +196,8 @@ class Vectorizer:
                 simplified_holes = []
                 for interior in polygon.interiors:
                     hole_coords = np.array(interior.coords)
-                    simp_hole = self.visvalingam_whyatt(hole_coords, tolerance_area)
+                    hole_weights = self._sample_barrier_weights(hole_coords, barrier_map)
+                    simp_hole = self.visvalingam_whyatt(hole_coords, tolerance_area, vertex_weights=hole_weights)
                     if self.use_bezier_smooth and len(simp_hole) > 3:
                         simp_hole = self._apply_bezier_smoothing(simp_hole)
                     if len(simp_hole) >= 3:
