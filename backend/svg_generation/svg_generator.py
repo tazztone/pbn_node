@@ -80,7 +80,9 @@ class SVGGenerator:
 
             stroke_width_attr = "" if fill_stroke == "none" else f' stroke-width="{self.default_stroke_width}"'
 
-            svg_parts.append(f'  <g fill="{fill_color}" stroke="{fill_stroke}"{stroke_width_attr}>\n')
+            svg_parts.append(
+                f'  <g fill="{fill_color}" stroke="{fill_stroke}"{stroke_width_attr} fill-rule="evenodd">\n'
+            )
 
             for region_id in region_ids:
                 if region_id in regions:
@@ -115,6 +117,17 @@ class SVGGenerator:
                         path_data = self._linestring_to_path(border)
                         if path_data:
                             svg_parts.append(f'    <path d="{path_data}" />\n')
+
+            if regions:
+                prec = self.coordinate_precision
+                orig_min_x = min_x + 2.0
+                orig_min_y = min_y + 2.0
+                orig_w = max(0.0, (max_x - 2.0) - orig_min_x)
+                orig_h = max(0.0, (max_y - 2.0) - orig_min_y)
+                svg_parts.append(
+                    f'    <rect x="{orig_min_x:.{prec}f}" y="{orig_min_y:.{prec}f}" '
+                    f'width="{orig_w:.{prec}f}" height="{orig_h:.{prec}f}" />\n'
+                )
 
             svg_parts.append("  </g>\n")
 
@@ -174,14 +187,17 @@ class SVGGenerator:
         Group regions by color for optimization.
         """
         grouped: dict[str, list[int]] = {}
+        num_colors = len(colors.hex_colors)
+        if num_colors == 0:
+            return grouped
 
         for region_id in regions:
             # Map region ID to color
             if region_colors and region_id in region_colors:
-                color_idx = region_colors[region_id]
+                color_idx = region_colors[region_id] % num_colors
             else:
                 # Fallback to sequential modulo if no mapping exists
-                color_idx = (region_id - 1) % len(colors.hex_colors)
+                color_idx = (region_id - 1) % num_colors
 
             color_hex = colors.hex_colors[color_idx]
 
@@ -255,25 +271,30 @@ class SVGGenerator:
         Returns:
             SVG path data string
         """
-        coords = list(polygon.exterior.coords)
+        if polygon.is_empty:
+            return ""
 
+        coords = list(polygon.exterior.coords)
         if not coords:
             return ""
 
         prec = self.coordinate_precision
 
-        # Start path with Move command
-        x0, y0 = coords[0][0], coords[0][1]
-        path_parts = [f"M {x0:.{prec}f},{y0:.{prec}f}"]
+        def ring_to_path(ring_coords) -> str:
+            x0, y0 = ring_coords[0][0], ring_coords[0][1]
+            parts = [f"M {x0:.{prec}f},{y0:.{prec}f}"]
+            for x, y in ring_coords[1:]:
+                parts.append(f" L {x:.{prec}f},{y:.{prec}f}")
+            parts.append(" Z")
+            return "".join(parts)
 
-        # Add Line commands for remaining points
-        for x, y in coords[1:]:
-            path_parts.append(f" L {x:.{prec}f},{y:.{prec}f}")
+        subpaths = [ring_to_path(coords)]
+        for interior in polygon.interiors:
+            hole_coords = list(interior.coords)
+            if hole_coords:
+                subpaths.append(ring_to_path(hole_coords))
 
-        # Close path
-        path_parts.append(" Z")
-
-        return "".join(path_parts)
+        return " ".join(subpaths)
 
     def _linestring_to_path(self, line) -> str:
         """

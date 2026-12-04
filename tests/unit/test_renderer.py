@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from shapely.geometry import Point, Polygon
+
 from pbn_node.backend.models import ColorPalette, LabelData
 from pbn_node.pbn_renderer import PBNRenderer
-from shapely.geometry import Point, Polygon
 
 
 class TestPBNRenderer:
@@ -28,8 +29,7 @@ class TestPBNRenderer:
 
         assert img.shape == (100, 100, 3)
         # Check if the region is filled with red (BGR: 0, 0, 255)
-        # We check center of the square
-        assert np.array_equal(img[25, 25], [0, 0, 255])
+        assert np.array_equal(img[15, 15], [0, 0, 255])
         # Background should be black
         assert np.array_equal(img[5, 5], [0, 0, 0])
 
@@ -41,7 +41,7 @@ class TestPBNRenderer:
         # Background should be white (255, 255, 255)
         assert np.array_equal(img[5, 5], [255, 255, 255])
         # Region fill should be white (outline mode doesn't fill)
-        assert np.array_equal(img[25, 25], [255, 255, 255])
+        assert np.array_equal(img[15, 15], [255, 255, 255])
         # Border should be black (0, 0, 0)
         assert np.array_equal(img[10, 10], [0, 0, 0])
 

@@ -53,81 +53,55 @@ class RegionSegmenter:
         """
         h, w = mat.shape
         cleaned = mat.copy()
+        veto_threshold = max(0.1, 0.8 - (self.lineart_strength * 0.7))
 
         # Horizontal scanline
-        for y in range(h):
-            row = cleaned[y, :]
-            # Find run lengths
-            runs = []
-            start = 0
-            for x in range(1, w):
-                if row[x] != row[x - 1]:
-                    runs.append((start, x - 1, row[start]))
-                    start = x
-            runs.append((start, w - 1, row[start]))
+        if w > 1:
+            for y in range(h):
+                row = cleaned[y, :]
+                changes = np.flatnonzero(row[1:] != row[:-1])
+                if changes.size == 0:
+                    continue
+                starts = np.empty(changes.size + 1, dtype=np.intp)
+                ends = np.empty(changes.size + 1, dtype=np.intp)
+                starts[0] = 0
+                starts[1:] = changes + 1
+                ends[:-1] = changes
+                ends[-1] = w - 1
 
-            for start, end, _ in runs:
-                width = end - start + 1
-                if width < min_width:
-                    # Edge veto: skip merge if run crosses strong edge
-                    if self.edge_weight_map is not None:
-                        edge_vals = self.edge_weight_map[y, start : end + 1]
-                        # Veto threshold scales with lineart_strength:
-                        # strong lineart (1.0) -> low threshold (0.1) -> easy veto
-                        # weak lineart (0.0) -> high threshold (0.8) -> hard veto
-                        veto_threshold = max(0.1, 0.8 - (self.lineart_strength * 0.7))
-                        if np.max(edge_vals) > veto_threshold:
-                            continue
-
-                    # Find dominant neighbor
-                    left_val = row[start - 1] if start > 0 else -1
-                    right_val = row[end + 1] if end < w - 1 else -1
-
-                    if left_val != -1 and right_val != -1:
-                        # Count total occurrences in row to pick dominant, or just pick left for
-                        # simplicity.
-                        row[start : end + 1] = left_val
-                    elif left_val != -1:
-                        row[start : end + 1] = left_val
-                    elif right_val != -1:
-                        row[start : end + 1] = right_val
-
-            cleaned[y, :] = row
+                for start, end in zip(starts, ends, strict=True):
+                    if end - start + 1 < min_width:
+                        if self.edge_weight_map is not None:
+                            if np.max(self.edge_weight_map[y, start : end + 1]) > veto_threshold:
+                                continue
+                        if start > 0:
+                            row[start : end + 1] = row[start - 1]
+                        elif end < w - 1:
+                            row[start : end + 1] = row[end + 1]
 
         # Vertical scanline
-        for x in range(w):
-            col = cleaned[:, x]
-            # Find run lengths
-            runs = []
-            start = 0
-            for y in range(1, h):
-                if col[y] != col[y - 1]:
-                    runs.append((start, y - 1, col[start]))
-                    start = y
-            runs.append((start, h - 1, col[start]))
+        if h > 1:
+            for x in range(w):
+                col = cleaned[:, x]
+                changes = np.flatnonzero(col[1:] != col[:-1])
+                if changes.size == 0:
+                    continue
+                starts = np.empty(changes.size + 1, dtype=np.intp)
+                ends = np.empty(changes.size + 1, dtype=np.intp)
+                starts[0] = 0
+                starts[1:] = changes + 1
+                ends[:-1] = changes
+                ends[-1] = h - 1
 
-            for start, end, _ in runs:
-                width = end - start + 1
-                if width < min_width:
-                    # Edge veto: skip merge if run crosses strong edge
-                    if self.edge_weight_map is not None:
-                        edge_vals = self.edge_weight_map[start : end + 1, x]
-                        veto_threshold = max(0.1, 0.8 - (self.lineart_strength * 0.7))
-                        if np.max(edge_vals) > veto_threshold:
-                            continue
-
-                    # Find dominant neighbor
-                    top_val = col[start - 1] if start > 0 else -1
-                    bottom_val = col[end + 1] if end < h - 1 else -1
-
-                    if top_val != -1 and bottom_val != -1:
-                        col[start : end + 1] = top_val
-                    elif top_val != -1:
-                        col[start : end + 1] = top_val
-                    elif bottom_val != -1:
-                        col[start : end + 1] = bottom_val
-
-            cleaned[:, x] = col
+                for start, end in zip(starts, ends, strict=True):
+                    if end - start + 1 < min_width:
+                        if self.edge_weight_map is not None:
+                            if np.max(self.edge_weight_map[start : end + 1, x]) > veto_threshold:
+                                continue
+                        if start > 0:
+                            col[start : end + 1] = col[start - 1]
+                        elif end < h - 1:
+                            col[start : end + 1] = col[end + 1]
 
         return cleaned
 
@@ -219,6 +193,7 @@ class RegionSegmenter:
         Exact implementation of pbnify's getLabelLocs logic.
         Finds connected regions and removes small ones or regions with severe convexity deficits.
         """
+        mat = mat.copy()
         h, w = mat.shape
         # Scale min_region_size to image resolution: 0.002% of pixels, min 10
         if self.min_region_size is not None:
@@ -299,28 +274,28 @@ class RegionSegmenter:
         h, w = mat.shape
 
         # Find all neighbor pixels (4-connected) that are not part of this region
-        neighbor_votes: dict[int, float] = {}  # (value) -> min_edge_weight
+        neighbor_min_edge: dict[int, float] = {}
+        neighbor_counts: dict[int, int] = {}
 
         # Check all boundary pixels of the region
-        for x, y in zip(x_coords, y_coords):
+        for x, y in zip(x_coords, y_coords, strict=True):
             for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
                 nx, ny = x + dx, y + dy
                 if 0 <= nx < w and 0 <= ny < h:
                     neighbor_val = mat[ny, nx]
                     if neighbor_val != region_value:
-                        # Get edge weight at this boundary
                         edge_val = 0.0
                         if self.edge_weight_map is not None:
-                            # Use max of the two pixels as the boundary weight
                             edge_val = max(self.edge_weight_map[y, x], self.edge_weight_map[ny, nx])
 
-                        if neighbor_val not in neighbor_votes or edge_val < neighbor_votes[neighbor_val]:
-                            neighbor_votes[neighbor_val] = edge_val
+                        neighbor_counts[neighbor_val] = neighbor_counts.get(neighbor_val, 0) + 1
+                        if neighbor_val not in neighbor_min_edge or edge_val < neighbor_min_edge[neighbor_val]:
+                            neighbor_min_edge[neighbor_val] = edge_val
 
-        # Pick neighbor with the weakest boundary edge
-        if neighbor_votes:
-            best_neighbor = min(neighbor_votes, key=lambda k: neighbor_votes[k])
-            min_edge = neighbor_votes[best_neighbor]
+        # Pick neighbor with the weakest boundary edge (breaking ties by longest shared boundary)
+        if neighbor_min_edge:
+            best_neighbor = min(neighbor_min_edge, key=lambda k: (neighbor_min_edge[k], -neighbor_counts[k]))
+            min_edge = neighbor_min_edge[best_neighbor]
 
             # Hard Veto: If the weakest boundary is still a strong edge,
             # don't merge. This preserves small geometric details.
@@ -439,40 +414,50 @@ class RegionSegmenter:
                         if neighbor in point_set:
                             border_graph.add_edge(pt, neighbor)
 
-            # For each connected component, find an ordered path
+            # Decompose each connected component into maximal edge-disjoint paths
             for component in nx.connected_components(border_graph):
-                if len(component) >= 2:
-                    comp_pts = list(component)
-                    subg = border_graph.subgraph(component)
+                if len(component) < 2:
+                    continue
+                subg = border_graph.subgraph(component)
+                visited_edges: set[frozenset] = set()
 
-                    # Find a starting node (preferably one with degree 1 in the component)
-                    start_node = comp_pts[0]
-                    for node in comp_pts:
-                        if subg.degree(node) == 1:
-                            start_node = node
+                def trace_path(start, first_next, _subg=subg, _visited=visited_edges):
+                    path = [start, first_next]
+                    _visited.add(frozenset((start, first_next)))
+                    curr = first_next
+                    while _subg.degree(curr) == 2:
+                        next_node = None
+                        for nb in _subg.neighbors(curr):
+                            edge_key = frozenset((curr, nb))
+                            if edge_key not in _visited:
+                                next_node = nb
+                                break
+                        if next_node is None:
                             break
+                        _visited.add(frozenset((curr, next_node)))
+                        path.append(next_node)
+                        curr = next_node
+                    return path
 
-                    ordered = []
-                    remaining = set(comp_pts)
-                    curr = start_node
-                    ordered.append(curr)
-                    remaining.remove(curr)
+                # 1. Start from endpoints & junction nodes (degree != 2)
+                for node in component:
+                    if subg.degree(node) != 2:
+                        for nb in subg.neighbors(node):
+                            if frozenset((node, nb)) not in visited_edges:
+                                ordered = trace_path(node, nb)
+                                if len(ordered) >= 2:
+                                    line = LineString(ordered)
+                                    shared_borders[region1].append(line)
+                                    shared_borders[region2].append(line)
 
-                    while remaining:
-                        # Find nearest remaining neighbor
-                        nearest = min(remaining, key=lambda p: (p[0] - curr[0]) ** 2 + (p[1] - curr[1]) ** 2)
-                        dist_sq = (nearest[0] - curr[0]) ** 2 + (nearest[1] - curr[1]) ** 2
-                        # Stop if there's a huge jump (not actually adjacent)
-                        if dist_sq > 8.0:
-                            break
-                        curr = nearest
-                        ordered.append(curr)
-                        remaining.remove(curr)
-
-                    if len(ordered) >= 2:
-                        line = LineString(ordered)
-                        shared_borders[region1].append(line)
-                        shared_borders[region2].append(line)
+                # 2. Trace remaining pure closed loops (all nodes degree == 2)
+                for u, v in subg.edges():
+                    if frozenset((u, v)) not in visited_edges:
+                        ordered = trace_path(u, v)
+                        if len(ordered) >= 2:
+                            line = LineString(ordered)
+                            shared_borders[region1].append(line)
+                            shared_borders[region2].append(line)
 
         return shared_borders
 
@@ -496,6 +481,8 @@ class RegionSegmenter:
         # High-quality PBNify-inspired segmentation
         color_id_matrix = self._create_color_id_matrix(quantized, colors)
         smoothed = self._smooth_pbnify_vectorized(color_id_matrix)
+        if self.use_thin_cleanup and self.min_region_width > 1:
+            smoothed = self._thin_region_cleanup(smoothed, self.min_region_width)
         segmented, initial_region_colors = self._get_regions_pbnify(smoothed)
 
         # Extract polygons, splitting disjoint island regions
@@ -535,38 +522,50 @@ class RegionSegmenter:
             # Create mask for this region
             mask = (segmented == region_id).astype(np.uint8) * 255
 
-            # Find contours - use CHAIN_APPROX_SIMPLE for efficiency
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            # Find contours with 2-level hierarchy to preserve interior holes
+            contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
 
-            if contours:
-                # Track original color for this region set
+            if contours and hierarchy is not None:
+                hier = hierarchy[0]
                 color_idx = updated_region_colors[region_id]
 
-                # Sort contours by area to keep the original ID for the largest part
-                sorted_contours = sorted(contours, key=cv2.contourArea, reverse=True)
-
-                for i, contour in enumerate(sorted_contours):
+                # Collect top-level outer contours (parent == -1) along with their child holes
+                outer_entries = []
+                for idx, contour in enumerate(contours):
+                    if hier[idx][3] != -1:
+                        continue
                     if len(contour) < 3:
                         continue
+                    holes = []
+                    child_idx = hier[idx][2]
+                    while child_idx != -1:
+                        hole_contour = contours[child_idx]
+                        if len(hole_contour) >= 3:
+                            holes.append(hole_contour.reshape(-1, 2))
+                        child_idx = hier[child_idx][0]
+                    outer_entries.append((cv2.contourArea(contour), contour, holes))
+
+                # Sort by area descending so the largest part keeps the original region_id
+                outer_entries.sort(key=lambda item: item[0], reverse=True)
+
+                assigned_primary = False
+                for _area, contour, holes in outer_entries:
                     try:
-                        poly = Polygon(contour.reshape(-1, 2))
+                        poly = Polygon(contour.reshape(-1, 2), holes)
                         if not poly.is_valid:
                             poly = poly.buffer(0)
 
-                        # If buffer(0) returns MultiPolygon, split it
                         parts = [poly] if poly.geom_type == "Polygon" else list(poly.geoms)
 
                         for part in parts:
                             if part.geom_type == "Polygon" and part.is_valid and part.area >= 1.0:
-                                if i == 0:
+                                if not assigned_primary:
                                     regions[region_id] = part
+                                    assigned_primary = True
                                 else:
-                                    # Assign a new unique ID for the island
                                     regions[next_id] = part
                                     updated_region_colors[next_id] = color_idx
                                     next_id += 1
-                                # Mark as processed so we don't repeat this part if i=0 but MultiPolygon
-                                i = 999
                     except Exception:
                         continue
         return regions, updated_region_colors
@@ -574,10 +573,10 @@ class RegionSegmenter:
     def _regions_to_matrix(self, regions: dict[int, Polygon], shape: tuple[int, int]) -> np.ndarray:
         """
         Rasterize final polygon dict back to an integer matrix.
-        Each polygon is drawn using its region ID as the pixel value.
+        Draws largest-to-smallest so enclosed islands are never overwritten.
         """
         matrix = np.zeros(shape, dtype=np.int32)
-        for region_id, polygon in regions.items():
+        for region_id, polygon in sorted(regions.items(), key=lambda item: item[1].area, reverse=True):
             pts = np.array(polygon.exterior.coords, dtype=np.int32)
             cv2.fillPoly(matrix, [pts], int(region_id))
         return matrix

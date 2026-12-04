@@ -80,42 +80,62 @@ class PBNRenderer:
         use_shared_borders: bool,
     ) -> None:
         """Fill regions and draw borders on the canvas."""
-        # 1. Fill regions
-        for region_id, polygon in regions.items():
-            if is_colored:
-                # Map region ID to color index
-                color_idx = (
-                    region_colors[region_id]
-                    if (region_colors and region_id in region_colors)
-                    else 0  # Should not happen if pipeline is correct
-                ) % len(palette.hex_colors)
+        num_colors = len(palette.hex_colors)
+        use_print_shared = mode == "print_svg" and use_shared_borders and bool(shared_borders)
 
-                hex_color = palette.hex_colors[color_idx]
-                rgb = self._hex_to_rgb(hex_color)
-                color = (rgb[2], rgb[1], rgb[0])  # BGR
+        # Sort largest-to-smallest so enclosed islands are always drawn on top of enclosing regions
+        sorted_regions = sorted(regions.items(), key=lambda item: item[1].area, reverse=True)
+
+        # 1. Fill regions
+        for region_id, polygon in sorted_regions:
+            if polygon.is_empty:
+                continue
+
+            if is_colored:
+                if num_colors == 0:
+                    color = (0, 0, 0)
+                else:
+                    color_idx = (
+                        region_colors[region_id] if (region_colors and region_id in region_colors) else (region_id - 1)
+                    ) % num_colors
+                    hex_color = palette.hex_colors[color_idx]
+                    rgb = self._hex_to_rgb(hex_color)
+                    color = (rgb[2], rgb[1], rgb[0])  # BGR
             else:
                 color = (255, 255, 255)  # White
 
-            # Convert polygon to contour
+            # Convert polygon exterior to contour
             points = np.array(polygon.exterior.coords, dtype=np.int32)
             cv2.fillPoly(canvas, [points], color)
 
             # 2. Draw outlines or shared borders
-            if is_outline_mode:
+            if mode == "outline" or (mode == "print_svg" and not use_print_shared):
                 cv2.polylines(canvas, [points], True, (0, 0, 0), 1)
-            elif use_shared_borders and shared_borders and region_id in shared_borders:
-                # Draw shared borders with the region color to fill gaps
-                for border in shared_borders[region_id]:
-                    border_pts = np.array(border.coords, dtype=np.int32)
-                    # Use thickness 2 to ensure coverage of raster gaps
-                    cv2.polylines(canvas, [border_pts], False, color, 2)
+                for interior in polygon.interiors:
+                    hole_pts = np.array(interior.coords, dtype=np.int32)
+                    cv2.polylines(canvas, [hole_pts], True, (0, 0, 0), 1)
+            elif is_colored:
+                cv2.polylines(canvas, [points], True, color, 1)
+                if use_shared_borders and shared_borders and region_id in shared_borders:
+                    # Draw shared borders with the region color to fill raster gaps
+                    for border in shared_borders[region_id]:
+                        border_pts = np.array(border.coords, dtype=np.int32)
+                        cv2.polylines(canvas, [border_pts], False, color, 2)
 
-        # 2b. Draw all shared borders as black lines in print_svg mode to match SVG
-        if mode == "print_svg" and use_shared_borders and shared_borders:
+        # 2b. Draw deduplicated shared borders + outer frame as black lines in print_svg mode
+        if use_print_shared and shared_borders:
+            drawn_borders: set[tuple] = set()
             for borders in shared_borders.values():
                 for border in borders:
-                    border_pts = np.array(border.coords, dtype=np.int32)
-                    cv2.polylines(canvas, [border_pts], False, (0, 0, 0), 1)
+                    coords = tuple(border.coords)
+                    rev = tuple(reversed(coords))
+                    canonical = coords if coords <= rev else rev
+                    if canonical not in drawn_borders:
+                        drawn_borders.add(canonical)
+                        border_pts = np.array(border.coords, dtype=np.int32)
+                        cv2.polylines(canvas, [border_pts], False, (0, 0, 0), 1)
+            h, w = canvas.shape[:2]
+            cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (0, 0, 0), 1)
 
     def _draw_labels(
         self,
@@ -125,7 +145,7 @@ class PBNRenderer:
         is_colored: bool,
         region_colors: dict[int, int] | None,
     ) -> None:
-        """Draw text labels on the canvas."""
+        """Draw text labels centered on their target positions."""
         for region_id, point in labels.positions.items():
             if region_id in labels.font_sizes:
                 font_size = labels.font_sizes[region_id]
@@ -145,7 +165,7 @@ class PBNRenderer:
                     label_text = "?"
 
                 # Ensure visibility in colored mode
-                if is_colored:
+                if is_colored and palette.hex_colors:
                     hex_color = palette.hex_colors[color_idx]
                     rgb = self._hex_to_rgb(hex_color)
                     # Relative luminance: 0.299R + 0.587G + 0.114B
@@ -153,10 +173,13 @@ class PBNRenderer:
                     if luminance < 128:
                         text_color = (255, 255, 255)
 
+                (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+                org = (x - tw // 2, y + th // 2)
+
                 cv2.putText(
                     canvas,
                     label_text,
-                    (x, y),
+                    org,
                     cv2.FONT_HERSHEY_SIMPLEX,
                     font_scale,
                     text_color,

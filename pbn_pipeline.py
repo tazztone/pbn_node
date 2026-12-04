@@ -30,6 +30,16 @@ class ImageProcessor:
         self.vectorizer = Vectorizer()
         self.svg_generator = SVGGenerator()
 
+    @staticmethod
+    def _report_progress(api, value: int, max_value: int) -> None:
+        """Report progress via ComfyUI API if in an active executing context."""
+        if api is None:
+            return
+        try:
+            api.execution.set_progress(value, max_value)
+        except ValueError:
+            pass
+
     def process_array(self, image_bgr: cv2.Mat, params: ProcessingParameters, api=None) -> SVGResult:
         """
         Process image array through complete pipeline.
@@ -42,7 +52,7 @@ class ImageProcessor:
         Returns:
             SVGResult with generated SVG and metadata
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
         # Local copy of params to avoid mutating original
         p = dataclasses.replace(params)
 
@@ -56,10 +66,18 @@ class ImageProcessor:
 
             region_data = self._stage_4_segmentation(quantized, palette, edge_map, edge_strength, p, api)
 
-            cleaned_regions, renumbered_colors = self._stage_5_vectorization(region_data, p, api)
+            cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(region_data, p, api)
 
             return self._stage_6_finalization(
-                cleaned_regions, renumbered_colors, quantized, lineart_map, region_data, palette, p, start_time, api
+                cleaned_regions,
+                renumbered_colors,
+                renumbered_borders,
+                quantized,
+                lineart_map,
+                palette,
+                p,
+                start_time,
+                api,
             )
 
         except Exception as e:
@@ -68,14 +86,12 @@ class ImageProcessor:
 
     def _stage_1_preprocessing(self, image_bgr: cv2.Mat, p: ProcessingParameters, api=None):
         logger.info("Stage 1/6: Preprocessing image")
-        if api:
-            api.execution.set_progress(1, 6)
+        self._report_progress(api, 1, 6)
         return self.preprocessor.preprocess(image_bgr, use_clahe=p.use_clahe)
 
     def _stage_2_perception(self, p: ProcessingParameters, api=None):
         logger.info("Stage 2/6: Analyzing image perception")
-        if api:
-            api.execution.set_progress(2, 6)
+        self._report_progress(api, 2, 6)
         perception = p.perception
         lineart_map = perception.lineart if perception else None
         lineart_strength = perception.lineart_strength if perception else 0.0
@@ -87,8 +103,7 @@ class ImageProcessor:
 
     def _stage_3_quantization(self, input_for_quantization, p: ProcessingParameters, perception, api=None):
         logger.info("Stage 3/6: Quantizing image colors")
-        if api:
-            api.execution.set_progress(3, 6)
+        self._report_progress(api, 3, 6)
 
         # Update quantizer state
         self.quantizer.use_palette_merge = p.use_palette_merge
@@ -110,8 +125,7 @@ class ImageProcessor:
 
     def _stage_4_segmentation(self, quantized, palette, edge_map, edge_strength, p: ProcessingParameters, api=None):
         logger.info("Stage 4/6: Segmenting regions")
-        if api:
-            api.execution.set_progress(4, 6)
+        self._report_progress(api, 4, 6)
 
         self.segmenter.use_ciede2000 = p.use_ciede2000
         self.segmenter.use_thin_cleanup = p.use_thin_cleanup
@@ -125,34 +139,43 @@ class ImageProcessor:
 
     def _stage_5_vectorization(self, region_data, p: ProcessingParameters, api=None):
         logger.info("Stage 5/6: Vectorizing regions")
-        if api:
-            api.execution.set_progress(5, 6)
+        self._report_progress(api, 5, 6)
         self.vectorizer.use_bezier_smooth = p.use_bezier_smooth
         vectorized_regions = self.vectorizer.vectorize(region_data, p.simplification)
 
-        # Stage 5: Vectorization - Skip speckle removal as it causes coverage gaps
-        # The new majority smoothing logic already handles noise effectively.
         cleaned_regions = vectorized_regions
         updated_region_colors = dict(region_data.region_colors)
 
-        # Renumber regions to have consecutive IDs (1, 2, 3, ...)
-        return self._renumber_regions(cleaned_regions, updated_region_colors)
+        # Simplify shared borders to align with simplified polygons
+        simplified_borders = {}
+        if region_data.shared_borders:
+            for rid, borders in region_data.shared_borders.items():
+                simp_list = []
+                for line in borders:
+                    simp_line = line.simplify(p.simplification, preserve_topology=True)
+                    if not simp_line.is_empty and len(simp_line.coords) >= 2:
+                        simp_list.append(simp_line)
+                    elif len(line.coords) >= 2:
+                        simp_list.append(line)
+                simplified_borders[rid] = simp_list
+
+        # Renumber regions, colors, and shared borders to consecutive IDs (1, 2, 3, ...)
+        return self._renumber_regions(cleaned_regions, updated_region_colors, simplified_borders)
 
     def _stage_6_finalization(
         self,
         cleaned_regions,
         renumbered_colors,
+        renumbered_borders,
         quantized,
         lineart_map,
-        region_data,
         palette,
         p: ProcessingParameters,
         start_time: float,
         api=None,
     ) -> SVGResult:
         logger.info("Stage 6/6: Finalizing template")
-        if api:
-            api.execution.set_progress(6, 6)
+        self._report_progress(api, 6, 6)
 
         h, w = quantized.shape[:2]
         label_placer = LabelPlacer(label_mode=p.label_mode, lineart=lineart_map)
@@ -163,15 +186,12 @@ class ImageProcessor:
             label_data,
             palette,
             region_colors=renumbered_colors,
-            shared_borders=region_data.shared_borders,
+            shared_borders=renumbered_borders,
             use_shared_borders=p.use_shared_borders,
             print_mode=(p.output_mode in ("outline", "print_svg")),
         )
 
-        if api:
-            api.execution.set_progress(6, 6)
-
-        processing_time = time.time() - start_time
+        processing_time = time.perf_counter() - start_time
 
         return SVGResult(
             svg_content=svg_content,
@@ -183,17 +203,24 @@ class ImageProcessor:
             label_data=label_data,
             quantized=quantized,
             region_colors=renumbered_colors,
-            shared_borders=region_data.shared_borders,
+            shared_borders=renumbered_borders,
         )
 
-    def _renumber_regions(self, regions: dict, region_colors: dict) -> tuple[dict, dict]:
+    def _renumber_regions(
+        self, regions: dict, region_colors: dict, shared_borders: dict | None = None
+    ) -> tuple[dict, dict, dict]:
         """
         Renumber regions to have consecutive IDs starting from 1,
-        preserving their color identity.
+        preserving their color identity and shared borders.
         """
         sorted_ids = sorted(regions)
         renumbered_regions = {new_id: regions[old_id] for new_id, old_id in enumerate(sorted_ids, 1)}
         renumbered_colors = {
             new_id: region_colors[old_id] for new_id, old_id in enumerate(sorted_ids, 1) if old_id in region_colors
         }
-        return renumbered_regions, renumbered_colors
+        renumbered_borders = (
+            {new_id: shared_borders[old_id] for new_id, old_id in enumerate(sorted_ids, 1) if old_id in shared_borders}
+            if shared_borders is not None
+            else {}
+        )
+        return renumbered_regions, renumbered_colors, renumbered_borders

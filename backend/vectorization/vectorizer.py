@@ -12,12 +12,7 @@ from shapely.geometry import Polygon
 
 from ..models import RegionData
 
-try:
-    import bezier
-
-    _HAS_BEZIER = True
-except ImportError:
-    _HAS_BEZIER = False
+_HAS_BEZIER = True
 
 
 class Vectorizer:
@@ -52,8 +47,9 @@ class Vectorizer:
         """
         Apply Visvalingam-Whyatt algorithm for topology-preserving simplification.
 
-        This algorithm progressively removes points with the smallest effective area
-        until the desired tolerance is reached.
+        Progressively removes points with the smallest effective area until
+        the desired tolerance is reached. Uses a doubly-linked list and
+        version-checked min-heap for O(N log N) performance without stale pops.
 
         Args:
             contour: Input contour as numpy array of shape (N, 1, 2) or (N, 2)
@@ -62,96 +58,65 @@ class Vectorizer:
         Returns:
             Simplified contour
         """
-        # Reshape contour to (N, 2) if needed
-        if len(contour.shape) == 3:
-            points = contour.reshape(-1, 2)
-        else:
-            points = contour.copy()
+        is_3d = len(contour.shape) == 3
+        points = contour.reshape(-1, 2) if is_3d else contour.copy()
+
+        # Strip duplicate closing vertex so vertex 0 and vertex n-1 don't form 0-area triangles
+        if len(points) > 1 and np.array_equal(points[0], points[-1]):
+            points = points[:-1]
 
         # Need at least 3 points for a polygon
-        if len(points) < 3:
+        n = len(points)
+        if n < 3:
             return contour
 
-        # Calculate effective area for each point
-        # Effective area = area of triangle formed by point and its neighbors
-        def calculate_area(p1, p2, p3):
-            """Calculate area of triangle formed by three points."""
-            return abs(0.5 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1])))
+        def calculate_area(p1, p2, p3) -> float:
+            return float(abs(0.5 * (p1[0] * (p2[1] - p3[1]) + p2[0] * (p3[1] - p1[1]) + p3[0] * (p1[1] - p2[1]))))
 
-        # Create list of points with their effective areas
-        n = len(points)
-        point_data = []
+        prev_arr = [(i - 1) % n for i in range(n)]
+        next_arr = [(i + 1) % n for i in range(n)]
+        removed = [False] * n
+        versions = [0] * n
+        areas = [calculate_area(points[prev_arr[i]], points[i], points[next_arr[i]]) for i in range(n)]
 
-        for i in range(n):
-            prev_idx = (i - 1) % n
-            next_idx = (i + 1) % n
-            area = calculate_area(points[prev_idx], points[i], points[next_idx])
-            point_data.append({"index": i, "area": area, "removed": False})
-
-        # Use min-heap to efficiently find points with smallest area
-        heap = [(pd["area"], i) for i, pd in enumerate(point_data)]
+        heap = [(areas[i], i, 0) for i in range(n)]
         heapq.heapify(heap)
 
-        # Remove points with area below tolerance
         removed_count = 0
-        max_removable = n - 3  # Keep at least 3 points
+        max_removable = n - 3
 
         while heap and removed_count < max_removable:
-            area, idx = heapq.heappop(heap)
+            area, idx, ver = heapq.heappop(heap)
 
-            # Skip if already removed or area exceeds tolerance
-            if point_data[idx]["removed"] or area > tolerance:
+            # Discard already-removed or stale entries
+            if removed[idx] or ver != versions[idx]:
                 continue
 
-            # Mark as removed
-            point_data[idx]["removed"] = True
+            if area > tolerance:
+                break
+
+            removed[idx] = True
             removed_count += 1
 
-            # Recalculate areas for neighbors
-            # Find previous non-removed point
-            prev_idx = idx
-            while True:
-                prev_idx = (prev_idx - 1) % n
-                if not point_data[prev_idx]["removed"]:
-                    break
+            prv = prev_arr[idx]
+            nxt = next_arr[idx]
+            next_arr[prv] = nxt
+            prev_arr[nxt] = prv
 
-            # Find next non-removed point
-            next_idx = idx
-            while True:
-                next_idx = (next_idx + 1) % n
-                if not point_data[next_idx]["removed"]:
-                    break
-
-            # Update areas for neighbors
-            for neighbor_idx in [prev_idx, next_idx]:
-                if point_data[neighbor_idx]["removed"]:
+            for nb in (prv, nxt):
+                if removed[nb]:
                     continue
+                new_area = calculate_area(points[prev_arr[nb]], points[nb], points[next_arr[nb]])
+                eff_area = max(new_area, area)
+                areas[nb] = eff_area
+                versions[nb] += 1
+                heapq.heappush(heap, (eff_area, nb, versions[nb]))
 
-                # Find neighbors of neighbor
-                nn_prev = neighbor_idx
-                while True:
-                    nn_prev = (nn_prev - 1) % n
-                    if not point_data[nn_prev]["removed"]:
-                        break
-
-                nn_next = neighbor_idx
-                while True:
-                    nn_next = (nn_next + 1) % n
-                    if not point_data[nn_next]["removed"]:
-                        break
-
-                new_area = calculate_area(points[nn_prev], points[neighbor_idx], points[nn_next])
-                point_data[neighbor_idx]["area"] = new_area
-                heapq.heappush(heap, (new_area, neighbor_idx))
-
-        # Build simplified contour from remaining points
-        simplified_points = [points[i] for i in range(n) if not point_data[i]["removed"]]
-
-        # Convert back to original shape
-        if len(contour.shape) == 3:
-            return np.array(simplified_points).reshape(-1, 1, 2)
-        else:
-            return np.array(simplified_points)
+        simplified_points = [points[i] for i in range(n) if not removed[i]]
+        result = np.array(simplified_points)
+        if is_3d:
+            return result.reshape(-1, 1, 2)
+        return result
 
     def calculate_total_area(self, regions: dict[int, Polygon]) -> float:
         """
@@ -189,95 +154,81 @@ class Vectorizer:
 
         for region_id, polygon in region_data.regions.items():
             try:
-                # Get polygon exterior coordinates
-                coords = np.array(polygon.exterior.coords)
+                # Simplify exterior ring
+                ext_coords = np.array(polygon.exterior.coords)
+                simplified_ext = self.visvalingam_whyatt(ext_coords, tolerance_area)
+                if self.use_bezier_smooth and len(simplified_ext) > 3:
+                    simplified_ext = self._apply_bezier_smoothing(simplified_ext)
 
-                # Apply Visvalingam-Whyatt simplification
-                simplified_coords = self.visvalingam_whyatt(coords, tolerance_area)
+                if len(simplified_ext) < 3:
+                    simplified_regions[region_id] = polygon
+                    continue
 
-                # Bézier path smoothing
-                if self.use_bezier_smooth and len(simplified_coords) > 3:
-                    simplified_coords = self._apply_bezier_smoothing(simplified_coords)
+                # Simplify interior hole rings
+                simplified_holes = []
+                for interior in polygon.interiors:
+                    hole_coords = np.array(interior.coords)
+                    simp_hole = self.visvalingam_whyatt(hole_coords, tolerance_area)
+                    if self.use_bezier_smooth and len(simp_hole) > 3:
+                        simp_hole = self._apply_bezier_smoothing(simp_hole)
+                    if len(simp_hole) >= 3:
+                        hole_poly = Polygon(simp_hole)
+                        if hole_poly.is_valid and hole_poly.area > 0:
+                            simplified_holes.append(simp_hole)
 
-                # Create new polygon
-                if len(simplified_coords) >= 3:
-                    simplified_polygon = Polygon(simplified_coords)
+                simplified_polygon = Polygon(simplified_ext, simplified_holes)
+                if not simplified_polygon.is_valid:
+                    fixed = simplified_polygon.buffer(0)
+                    if fixed.geom_type == "Polygon" and fixed.is_valid and fixed.area > 0:
+                        simplified_polygon = fixed
 
-                    # Validate polygon
-                    if simplified_polygon.is_valid and simplified_polygon.area > 0:
-                        simplified_regions[region_id] = simplified_polygon
-                    else:
-                        # Keep original if simplification failed
-                        simplified_regions[region_id] = polygon
+                if simplified_polygon.is_valid and simplified_polygon.area > 0:
+                    simplified_regions[region_id] = simplified_polygon
                 else:
-                    # Keep original if too few points
                     simplified_regions[region_id] = polygon
             except Exception:
-                # Keep original on any error
                 simplified_regions[region_id] = polygon
 
         return simplified_regions
 
     def _apply_bezier_smoothing(self, coords: np.ndarray, num_points_per_curve: int = 5) -> np.ndarray:
         """
-        Fits cubic Bézier curves to the given coordinates to smooth out sharp edges.
+        Fits closed Catmull-Rom cubic Bézier curves to the given coordinates using pure NumPy.
         """
-        if not _HAS_BEZIER:
-            return coords
-
-        # Flatten array if needed
         if len(coords.shape) == 3:
             coords = coords.reshape(-1, 2)
 
-        # Needs at least 4 points to do anything meaningful with cubic bezier
-        if len(coords) < 4:
-            return coords
+        pts = np.asarray(coords, dtype=np.float64)
+        if len(pts) > 1 and np.array_equal(pts[0], pts[-1]):
+            pts = pts[:-1]
 
-        smoothed_coords = []
-
-        # Ensure contour points don't just repeat the first at the end for iteration math
-        if np.array_equal(coords[0], coords[-1]):
-            coords = coords[:-1]
-
-        n = len(coords)
+        n = len(pts)
         if n < 4:
             return coords
 
-        # To smoothly close the polygon, we wrap around using modulo.
-        # However, to avoid sharp kinks at segments, we should step by 1 and use a
-        # continuous spline like Catmull-Rom or B-spline.
-        # Since we're using cubic beziers, we can step by 3 around the loop.
-        # But stepping by 3 means we only cover multiples of 3.
-        # To perfectly tile the closed loop, we can just pad the sequence to a multiple of 3
-        # using the front points, then run the bezier on the padded set.
+        t = np.linspace(0.0, 1.0, num_points_per_curve, endpoint=False)[:, np.newaxis]
+        t2 = t * t
+        t3 = t2 * t
+        omt = 1.0 - t
+        b0 = omt**3
+        b1 = 3.0 * (omt**2) * t
+        b2 = 3.0 * omt * t2
+        b3 = t3
 
-        # Calculate how many points we need to make (n - 1) a multiple of 3.
-        # We need (n_padded - 1) % 3 == 0.
-        # Number of segments = ceil((n-1)/3).
-        # We'll just step by 3 until we cover the loop and wrap back to the start.
+        p_prev = np.roll(pts, 1, axis=0)
+        p_curr = pts
+        p_next = np.roll(pts, -1, axis=0)
+        p_next2 = np.roll(pts, -2, axis=0)
 
-        # Pad coordinates to avoid modulo operations in the loop
-        padded_coords = np.concatenate((coords, coords[:3]))
+        c1 = p_curr + (p_next - p_prev) / 6.0
+        c2 = p_next - (p_next2 - p_curr) / 6.0
 
-        for i in range(0, n, 3):
-            # Extract the 4 control points using slicing
-            chunk = padded_coords[i : i + 4]
-            nodes = np.asfortranarray(chunk.T)
-
-            try:
-                curve = bezier.Curve(nodes, degree=3)
-                s_vals = np.linspace(0.0, 1.0, num_points_per_curve)
-                points = curve.evaluate_multi(s_vals).T
-
-                # If we are exactly at the end and closing to the start,
-                # we don't want to re-add the overlapping start vertex unless we are finishing.
-                # Actually, always appending [:-1] gives a seamless closed contour loop.
-                smoothed_coords.extend(points[:-1].tolist())
-            except Exception:
-                smoothed_coords.extend(chunk[:3].tolist())
-
-        # Close the loop perfectly back to the start vertex
-        if len(smoothed_coords) > 0:
-            smoothed_coords.append(smoothed_coords[0])
-
-        return np.array(smoothed_coords)
+        # Evaluate all N cubic Bézier segments: shape (N, num_points_per_curve, 2)
+        curves = (
+            b0[np.newaxis, :, :] * p_curr[:, np.newaxis, :]
+            + b1[np.newaxis, :, :] * c1[:, np.newaxis, :]
+            + b2[np.newaxis, :, :] * c2[:, np.newaxis, :]
+            + b3[np.newaxis, :, :] * p_next[:, np.newaxis, :]
+        )
+        smoothed = curves.reshape(-1, 2)
+        return np.vstack([smoothed, smoothed[0:1]])
