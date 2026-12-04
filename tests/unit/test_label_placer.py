@@ -1,7 +1,6 @@
 import pytest
-from shapely.geometry import Polygon
-
 from pbn_node.backend.labeling.label_placer import LabelPlacer
+from shapely.geometry import Polygon
 
 
 @pytest.mark.unit

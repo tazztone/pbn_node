@@ -1,6 +1,8 @@
 import time
+
 import numpy as np
 from pbn_node.backend.segmentation.segmenter import RegionSegmenter
+
 
 def benchmark_remove_region():
     # Setup
@@ -10,11 +12,11 @@ def benchmark_remove_region():
     mat = np.zeros((1000, 1000), dtype=np.int32)
 
     # Create a large region to make the loop noticeable
-    N = 100000
-    x_coords = np.random.randint(1, 999, size=N).tolist()
-    y_coords = np.random.randint(1, 999, size=N).tolist()
+    n = 100000
+    x_coords = np.random.randint(1, 999, size=n).tolist()
+    y_coords = np.random.randint(1, 999, size=n).tolist()
 
-    for x, y in zip(x_coords, y_coords):
+    for x, y in zip(x_coords, y_coords, strict=True):
         mat[y, x] = 1
 
     region = {"value": 1, "x": x_coords, "y": y_coords}

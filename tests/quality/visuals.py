@@ -35,16 +35,30 @@ def build_diagnostic_grid(
     def res(image):
         return cv2.resize(image, (dw, dh), interpolation=cv2.INTER_AREA)
 
+    from pbn_node.pbn_renderer import PBNRenderer
+
+    rendered_pbn = PBNRenderer().render(
+        result.cleaned_regions,
+        result.label_data,
+        result.color_palette,
+        w,
+        h,
+        mode="colored",
+        region_colors=result.region_colors,
+        shared_borders=result.shared_borders,
+        use_shared_borders=params.use_shared_borders,
+    )
+
     # Panel 1: Original Source Image
     p1 = res(img)
     cv2.putText(p1, "SOURCE", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
 
-    # Panel 2: Quantized PBN Result
-    p2 = res(result.quantized)
+    # Panel 2: Rendered PBN Result
+    p2 = res(rendered_pbn)
     cv2.putText(p2, "RESULT", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
 
     # Panel 3: Gap Map (highlights non-covered pixels in red)
-    p3_res = res(result.quantized)
+    p3_res = res(rendered_pbn)
     p3_img = res(img)
     p3_gap_mask = np.all(p3_res == 0, axis=2)
     p3 = (p3_img * 0.2).astype(np.uint8)

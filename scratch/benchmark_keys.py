@@ -7,7 +7,7 @@ class MockColorPalette:
 
 class MockGeneratorKeys:
     def group_paths_by_color(self, regions, colors, region_colors=None):
-        grouped = {}
+        grouped: dict[str, list[int]] = {}
         for region_id in regions.keys():
             if region_colors and region_id in region_colors:
                 color_idx = region_colors[region_id]
@@ -21,7 +21,7 @@ class MockGeneratorKeys:
 
 class MockGeneratorNoKeys:
     def group_paths_by_color(self, regions, colors, region_colors=None):
-        grouped = {}
+        grouped: dict[str, list[int]] = {}
         for region_id in regions:
             if region_colors and region_id in region_colors:
                 color_idx = region_colors[region_id]

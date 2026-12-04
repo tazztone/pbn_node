@@ -1,5 +1,4 @@
 import numpy as np
-
 from pbn_node.backend.models import PerceptionInputs
 from pbn_node.backend.quantization.quantizer import ColorQuantizer
 
@@ -122,9 +121,8 @@ def test_concentric_squares_preserve_holes_and_corners():
 
 def test_renumber_regions_remaps_shared_borders():
     """Regression test: _renumber_regions must remap shared_borders keys alongside regions."""
-    from shapely.geometry import LineString, Polygon
-
     from pbn_node.pbn_pipeline import ImageProcessor
+    from shapely.geometry import LineString, Polygon
 
     proc = ImageProcessor()
     regions = {

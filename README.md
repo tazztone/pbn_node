@@ -26,14 +26,20 @@ A ComfyUI custom node that transforms digital images into high-quality, printabl
 
 ```
 pbn_node/
-├── __init__.py             # ComfyUI node registration
-├── node.py                 # Main V3 node class — inputs, outputs, execute()
-├── pipeline/
-│   ├── quantizer.py        # Color quantization + auto-color detection
-│   ├── smoother.py         # Vectorized majority filter (fast region smoothing)
-│   ├── labeler.py          # Region numbering and paint label assignment
-│   ├── albedo.py           # Retinex-based shadow removal (auto-albedo)
-│   └── renderer.py         # SVG + raster output renderer
+├── __init__.py             # ComfyUI V3 extension registration
+├── pbn_node.py             # Main V3 node class — inputs, outputs, execute()
+├── pbn_pipeline.py         # 6-stage pipeline orchestrator (ImageProcessor)
+├── pbn_renderer.py         # Raster output renderer
+├── backend/
+│   ├── models.py           # Shared dataclasses (ProcessingParameters, PerceptionInputs, SVGResult)
+│   ├── preprocessing/      # Bilateral filter + Multiscale Retinex (auto-albedo)
+│   ├── quantization/       # K-Means + CIEDE2000 palette merge + budget split
+│   ├── segmentation/       # Vectorized majority filter + thin cleanup + shared borders
+│   ├── vectorization/      # Visvalingam-Whyatt simplification + Catmull-Rom Bézier smoothing
+│   ├── labeling/           # Polylabel / centroid number placement
+│   └── svg_generation/     # Even-odd hole-preserving SVG + shared-border print output
+├── js/
+│   └── pbn_preview.js      # Inline SVG preview widget
 ├── tests/
 │   ├── run_tests.py        # Test runner wrapper (required for mock loading)
 │   └── TESTING.md          # Testing infrastructure docs
@@ -49,9 +55,10 @@ The pipeline is fully decoupled: each stage (quantize → smooth → label → r
 | `image` | IMAGE | Input image tensor |
 | `segmentation` | IMAGE (optional) | Mask/segmentation map — proportional color budget allocation |
 | `lineart` | IMAGE (optional) | Edge map (Canny, HED) — prevents color bleeding across boundaries |
+| `invert_lineart` | BOOL | Invert lineart edge map (enable for black lines on white background) |
 | `num_colors` | INT | Color clusters (0 = auto-detect) |
 | `simplification` | FLOAT | Contour simplification factor (0.5–2.0) |
-| `output_mode` | ENUM | `colored` / `outline` / `quantized` |
+| `output_mode` | ENUM | `colored` / `outline` / `quantized` / `print_svg` |
 | `preset` | ENUM | `fast` / `balanced` / `portrait` / `custom` |
 | `subject_priority` | FLOAT | Color budget multiplier for non-background segments |
 | `material_weight` | FLOAT | Albedo influence over original photo during quantization |

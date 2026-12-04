@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import cv2
 import numpy as np
 import pytest
@@ -96,10 +98,8 @@ def test_segment_pipeline(quantized_mock):
     assert len(region_data.shared_borders) > 0
     assert region_data.adjacency_graph.number_of_nodes() > 0
 
-from unittest.mock import patch
-
 @pytest.mark.unit
-@patch('pbn_node.backend.segmentation.segmenter.Polygon')
+@patch("pbn_node.backend.segmentation.segmenter.Polygon")
 def test_extract_polygons_exception_handling(mock_polygon):
     """Test that exceptions during Polygon creation are handled gracefully."""
     # Setup simple segmentation with one region
