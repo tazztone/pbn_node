@@ -34,6 +34,8 @@ class ColorQuantizer:
         self.use_palette_merge = use_palette_merge
         self.ciede2000_merge_thresh = ciede2000_merge_thresh
         self.use_ciede2000 = use_ciede2000
+        self.max_fit_pixels = 50_000
+        self.last_color_id_matrix: np.ndarray | None = None
 
     def _blend_with_albedo(self, lab_image: np.ndarray, albedo: np.ndarray, material_weight: float) -> np.ndarray:
         """Helper to blend LAB pixels with albedo pixels."""
@@ -53,15 +55,47 @@ class ColorQuantizer:
         hex_colors = [f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}" for rgb in centers_rgb[0]]
         return ColorPalette(colors=centers_lab, hex_colors=hex_colors, color_count=len(centers_lab))
 
-    def kmeans_lab(
+    @staticmethod
+    def _pack_lab(lab_pixels: np.ndarray) -> np.ndarray:
+        """Pack LAB float/uint8 (N, 3) into 1D int32 keys in [0, 255]^3."""
+        q = np.clip(np.rint(lab_pixels), 0, 255).astype(np.int32)
+        return (q[:, 0] << 16) | (q[:, 1] << 8) | q[:, 2]
+
+    def _assign_pixel_labels(self, fit_pixels: np.ndarray, centers_lab: np.ndarray) -> np.ndarray:
+        """
+        Assign each pixel to its nearest palette center using a unique-LAB LUT.
+        Bit-exact for uint8 LAB images and ~8-10x faster for CIEDE2000.
+        """
+        packed = self._pack_lab(fit_pixels)
+        uniq_packed, inv = np.unique(packed, return_inverse=True)
+        uniq_lab = np.column_stack(
+            [(uniq_packed >> 16) & 255, (uniq_packed >> 8) & 255, uniq_packed & 255]
+        ).astype(np.float32)
+
+        k_total = centers_lab.shape[0]
+        if self.use_ciede2000:
+            std_uniq = cv_to_std_lab(uniq_lab)
+            std_colors = cv_to_std_lab(centers_lab)
+            dists = np.zeros((uniq_lab.shape[0], k_total), dtype=np.float32)
+            for ki in range(k_total):
+                dists[:, ki] = skimage.color.deltaE_ciede2000(std_uniq, std_colors[[ki]])
+        else:
+            diffs = uniq_lab[:, np.newaxis, :] - centers_lab[np.newaxis, :, :]
+            dists = np.sum(diffs**2, axis=2)
+
+        uniq_labels = np.argmin(dists, axis=1)
+        return uniq_labels[inv]
+
+    def _kmeans_lab_with_labels(
         self,
         image: np.ndarray,
         k: int,
         albedo: np.ndarray | None = None,
         material_weight: float = 0.5,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Perform K-means clustering in LAB color space with optional albedo blending.
+        Returns (quantized_bgr, centers_lab, labels_1d).
         """
         # Convert BGR to LAB
         lab_image = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -81,8 +115,19 @@ class ColorQuantizer:
         # Add a small base weight
         weights = chroma + 10.0
 
-        # Perform K-means clustering (clamp k to available pixel count)
-        effective_k = max(1, min(k, len(fit_pixels)))
+        # Deterministic subsampling for fast K-means fitting on large images
+        if len(fit_pixels) > self.max_fit_pixels:
+            rng = np.random.default_rng(42)
+            sample_idx = rng.choice(len(fit_pixels), self.max_fit_pixels, replace=False)
+            train_pixels = fit_pixels[sample_idx]
+            train_weights = weights[sample_idx]
+        else:
+            train_pixels = fit_pixels
+            train_weights = weights
+
+        # Clamp effective_k to available distinct colors to avoid sklearn ConvergenceWarning
+        num_unique = int(len(np.unique(self._pack_lab(train_pixels))))
+        effective_k = max(1, min(k, len(train_pixels), num_unique))
         kmeans = KMeans(
             n_clusters=effective_k,
             init="k-means++",
@@ -90,7 +135,7 @@ class ColorQuantizer:
             n_init=10,
             random_state=42,
         )
-        kmeans.fit(fit_pixels, sample_weight=weights)
+        kmeans.fit(train_pixels, sample_weight=train_weights)
         centers = kmeans.cluster_centers_
 
         # Predict labels for all pixels
@@ -101,6 +146,21 @@ class ColorQuantizer:
         quantized_lab = quantized_pixels.reshape(h, w, 3).astype(np.uint8)
         quantized_bgr = cv2.cvtColor(quantized_lab, cv2.COLOR_LAB2BGR)
 
+        return quantized_bgr, centers, labels
+
+    def kmeans_lab(
+        self,
+        image: np.ndarray,
+        k: int,
+        albedo: np.ndarray | None = None,
+        material_weight: float = 0.5,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Perform K-means clustering in LAB color space with optional albedo blending.
+        """
+        quantized_bgr, centers, _ = self._kmeans_lab_with_labels(
+            image, k, albedo=albedo, material_weight=material_weight
+        )
         return quantized_bgr, centers
 
     def quantize_with_budget(
@@ -199,18 +259,8 @@ class ColorQuantizer:
 
         fit_pixels = self._blend_with_albedo(lab_image, albedo, material_weight) if albedo is not None else pixels
 
-        if self.use_ciede2000:
-            std_pixels = cv_to_std_lab(fit_pixels)
-            std_colors = cv_to_std_lab(merged_centers_lab)
-            k_final = merged_centers_lab.shape[0]
-            dists = np.zeros((pixels.shape[0], k_final), dtype=np.float32)
-            for ki in range(k_final):
-                dists[:, ki] = skimage.color.deltaE_ciede2000(std_pixels, std_colors[[ki]])
-        else:
-            diffs = fit_pixels[:, np.newaxis, :] - merged_centers_lab[np.newaxis, :, :]
-            dists = np.sum(diffs**2, axis=2)
-
-        labels_final = np.argmin(dists, axis=1)
+        labels_final = self._assign_pixel_labels(fit_pixels, merged_centers_lab)
+        self.last_color_id_matrix = (labels_final.reshape(h, w) + 1).astype(np.int32)
         quantized_pixels = merged_centers_lab[labels_final]
         quantized_lab = quantized_pixels.reshape(h, w, 3).astype(np.uint8)
         quantized_image = cv2.cvtColor(quantized_lab, cv2.COLOR_LAB2BGR)
@@ -235,7 +285,12 @@ class ColorQuantizer:
             indices = rng.choice(len(pixels), 10000, replace=False)
             pixels = pixels[indices]
 
-        k_range = range(self.min_k, min(self.max_k + 1, len(pixels)))
+        num_unique = int(len(np.unique(self._pack_lab(pixels))))
+        upper_k = min(self.k_cap, num_unique)
+        if upper_k <= self.min_k:
+            return max(self.min_k, upper_k)
+
+        k_range = range(self.min_k, upper_k + 1)
         inertias = []
 
         for k in k_range:
@@ -251,7 +306,7 @@ class ColorQuantizer:
 
         try:
             kneedle = KneeLocator(list(k_range), inertias, curve="convex", direction="decreasing", online=True)
-            optimal_k = kneedle.elbow if kneedle.elbow else self.min_k + 5
+            optimal_k = kneedle.elbow if kneedle.elbow else min(self.min_k + 5, upper_k)
         except Exception:
             optimal_k = (self.min_k + self.max_k) // 2
 
@@ -315,7 +370,9 @@ class ColorQuantizer:
         albedo = perception.albedo if perception else None
         material_weight = perception.material_weight if perception else 0.5
 
-        quantized_image, centers_lab = self.kmeans_lab(input_image, k, albedo=albedo, material_weight=material_weight)
+        quantized_image, centers_lab, labels = self._kmeans_lab_with_labels(
+            input_image, k, albedo=albedo, material_weight=material_weight
+        )
 
         # Perceptual palette merge: merge pairs closer than ciede2000_merge_thresh
         merged = False
@@ -343,27 +400,17 @@ class ColorQuantizer:
                 centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
                 merged = True
 
+        h, w = input_image.shape[:2]
         # Re-assign pixels if palette changed or CIEDE2000 assignment is enabled
         if merged or self.use_ciede2000:
             lab_image = cv2.cvtColor(input_image, cv2.COLOR_BGR2LAB).astype(np.float32)
-            h, w = lab_image.shape[:2]
             pixels = lab_image.reshape(-1, 3)
             fit_pixels = self._blend_with_albedo(lab_image, albedo, material_weight) if albedo is not None else pixels
 
-            if self.use_ciede2000:
-                std_pixels = cv_to_std_lab(fit_pixels)
-                std_colors = cv_to_std_lab(centers_lab)
-                k_total = centers_lab.shape[0]
-                dists = np.zeros((pixels.shape[0], k_total), dtype=np.float32)
-                for ki in range(k_total):
-                    dists[:, ki] = skimage.color.deltaE_ciede2000(std_pixels, std_colors[[ki]])
-            else:
-                diffs = fit_pixels[:, np.newaxis, :] - centers_lab[np.newaxis, :, :]
-                dists = np.sum(diffs**2, axis=2)
-
-            labels = np.argmin(dists, axis=1)
+            labels = self._assign_pixel_labels(fit_pixels, centers_lab)
             quantized_lab = centers_lab[labels].reshape(h, w, 3).astype(np.uint8)
             quantized_image = cv2.cvtColor(quantized_lab, cv2.COLOR_LAB2BGR)
 
+        self.last_color_id_matrix = (labels.reshape(h, w) + 1).astype(np.int32)
         palette = self._centers_to_palette(centers_lab)
         return quantized_image, palette

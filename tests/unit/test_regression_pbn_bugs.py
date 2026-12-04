@@ -290,3 +290,67 @@ def test_boat_print_svg_size_compact_with_pixel_cracks():
         for line in blist
     }
     assert len(unique_borders) < 3000
+
+
+def test_unique_lab_ciede2000_exact_match_and_auto_k_no_warnings():
+    """Unique-LAB LUT CIEDE2000 matches brute-force exactly; auto_select_k emits 0 ConvergenceWarnings."""
+    import warnings
+
+    import cv2
+    import skimage.color
+    from pbn_node.backend.utils.color import cv_to_std_lab
+
+    rng = np.random.default_rng(123)
+    img = rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32).reshape(-1, 3)
+    centers = lab[:6].copy()
+
+    q = ColorQuantizer(use_ciede2000=True)
+    lut_labels = q._assign_pixel_labels(lab, centers)
+
+    std_p = cv_to_std_lab(lab)
+    std_c = cv_to_std_lab(centers)
+    dists = np.column_stack([skimage.color.deltaE_ciede2000(std_p, std_c[[k]]) for k in range(len(centers))])
+    brute_labels = np.argmin(dists, axis=1)
+    assert np.array_equal(lut_labels, brute_labels)
+
+    # 4-color synthetic image should emit 0 sklearn ConvergenceWarnings
+    syn = np.zeros((64, 64, 3), dtype=np.uint8)
+    syn[:32, :32] = [255, 0, 0]
+    syn[:32, 32:] = [0, 255, 0]
+    syn[32:, :32] = [0, 0, 255]
+    syn[32:, 32:] = [255, 255, 0]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        k = q.auto_select_k(syn)
+    conv_warnings = [w for w in caught if "ConvergenceWarning" in w.category.__name__]
+    assert len(conv_warnings) == 0
+    assert 2 <= k <= 4
+
+
+def test_segment_color_id_matrix_passthrough_skips_ciede2000():
+    """Passing color_id_matrix into segment() skips _create_color_id_matrix and preserves polygons."""
+    from unittest.mock import patch
+
+    import cv2
+    from pbn_node.backend.segmentation.segmenter import RegionSegmenter
+
+    img = np.zeros((64, 64, 3), dtype=np.uint8)
+    img[:, :32] = [200, 50, 50]
+    img[:, 32:] = [50, 200, 50]
+    colors = np.array(
+        [
+            cv2.cvtColor(np.array([[[200, 50, 50]]], dtype=np.uint8), cv2.COLOR_BGR2LAB)[0, 0],
+            cv2.cvtColor(np.array([[[50, 200, 50]]], dtype=np.uint8), cv2.COLOR_BGR2LAB)[0, 0],
+        ],
+        dtype=np.float32,
+    )
+    cid = np.ones((64, 64), dtype=np.int32)
+    cid[:, 32:] = 2
+
+    seg = RegionSegmenter()
+    with patch.object(seg, "_create_color_id_matrix", side_effect=AssertionError("should not be called")):
+        rd = seg.segment(img, colors, color_id_matrix=cid)
+
+    assert len(rd.regions) == 2
+    assert set(rd.region_colors.values()) == {0, 1}

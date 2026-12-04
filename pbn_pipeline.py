@@ -65,7 +65,15 @@ class ImageProcessor:
 
             quantized, palette, p = self._stage_3_quantization(input_for_quantization, p, perception, api)
 
-            region_data = self._stage_4_segmentation(quantized, palette, edge_map, edge_strength, p, api)
+            region_data = self._stage_4_segmentation(
+                quantized,
+                palette,
+                edge_map,
+                edge_strength,
+                p,
+                api,
+                color_id_matrix=self.quantizer.last_color_id_matrix,
+            )
 
             cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(region_data, p, api)
 
@@ -124,7 +132,9 @@ class ImageProcessor:
         quantized, palette = self.quantizer.quantize(input_for_quantization, p.num_colors, perception=p.perception)
         return quantized, palette, p
 
-    def _stage_4_segmentation(self, quantized, palette, edge_map, edge_strength, p: ProcessingParameters, api=None):
+    def _stage_4_segmentation(
+        self, quantized, palette, edge_map, edge_strength, p: ProcessingParameters, api=None, color_id_matrix=None
+    ):
         logger.info("Stage 4/6: Segmenting regions")
         self._report_progress(api, 4, 6)
 
@@ -136,7 +146,7 @@ class ImageProcessor:
         self.segmenter.smoothing_kernel_size = p.smoothing_kernel_size
         self.segmenter.min_region_size = p.min_region_size
 
-        return self.segmenter.segment(quantized, palette.colors)
+        return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 
     def _stage_5_vectorization(self, region_data, p: ProcessingParameters, api=None):
         logger.info("Stage 5/6: Vectorizing regions")

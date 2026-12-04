@@ -2,11 +2,10 @@
 Region segmentation module implementing direct color segmentation and shared border segmentation.
 """
 
-from collections import deque
-
 import cv2
 import networkx as nx
 import numpy as np
+from scipy import ndimage
 from shapely.geometry import LineString, Polygon
 from skimage.color import deltaE_ciede2000
 
@@ -189,8 +188,8 @@ class RegionSegmenter:
 
     def _get_regions_pbnify(self, mat: np.ndarray) -> tuple[np.ndarray, dict[int, int]]:
         """
-        Exact implementation of pbnify's getLabelLocs logic.
-        Finds connected regions and removes small ones or regions with severe convexity deficits.
+        Finds connected regions and merges small components (< min_region_size)
+        into their weakest-edge neighbor using C++ connectedComponentsWithStats.
         """
         mat = mat.copy()
         h, w = mat.shape
@@ -200,14 +199,67 @@ class RegionSegmenter:
         else:
             min_region_size = max(10, (h * w) // 50000)
 
-        # Pass 1: Merge small regions in the raster matrix
-        covered = np.zeros((h, w), dtype=bool)
-        for y in range(h):
-            for x in range(w):
-                if not covered[y, x]:
-                    region = self._get_region_pbnify(mat, covered, x, y, w, h)
-                    if len(region["x"]) < min_region_size:
-                        self._remove_region_pbnify(mat, region)
+        # Pass 1: Merge small regions in the raster matrix using connectedComponentsWithStats
+        veto_threshold = max(0.2, 0.9 - (self.lineart_strength * 0.8))
+        for color_id in np.unique(mat):
+            mask = (mat == color_id).astype(np.uint8)
+            num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+            for comp_id in range(1, num_labels):
+                area = int(stats[comp_id, cv2.CC_STAT_AREA])
+                if area >= min_region_size:
+                    continue
+
+                x0 = int(stats[comp_id, cv2.CC_STAT_LEFT])
+                y0 = int(stats[comp_id, cv2.CC_STAT_TOP])
+                bw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
+                bh = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+
+                px0 = max(0, x0 - 1)
+                py0 = max(0, y0 - 1)
+                px1 = min(w, x0 + bw + 1)
+                py1 = min(h, y0 + bh + 1)
+
+                sub_labels = labels[py0:py1, px0:px1]
+                sub_mat = mat[py0:py1, px0:px1]
+                comp_mask = sub_labels == comp_id
+                sub_edge = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
+
+                neighbor_min_edge: dict[int, float] = {}
+                neighbor_counts: dict[int, int] = {}
+
+                # Check 4-connected neighbors via vectorized slices on the tiny padded bbox
+                for src_slice, dst_slice in (
+                    ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
+                    ((slice(1, None), slice(None)), (slice(None, -1), slice(None))),
+                    ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                    ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                ):
+                    m_src = comp_mask[src_slice]
+                    nb_vals = sub_mat[dst_slice]
+                    boundary = m_src & (nb_vals != color_id)
+                    if not np.any(boundary):
+                        continue
+                    b_vals = nb_vals[boundary]
+                    if sub_edge is not None:
+                        b_edges = np.maximum(sub_edge[src_slice][boundary], sub_edge[dst_slice][boundary])
+                        for nv, ev in zip(b_vals, b_edges, strict=True):
+                            nvi = int(nv)
+                            evf = float(ev)
+                            neighbor_counts[nvi] = neighbor_counts.get(nvi, 0) + 1
+                            if nvi not in neighbor_min_edge or evf < neighbor_min_edge[nvi]:
+                                neighbor_min_edge[nvi] = evf
+                    else:
+                        uniq_nb, cnts = np.unique(b_vals, return_counts=True)
+                        for nv, cnt in zip(uniq_nb, cnts, strict=True):
+                            nvi = int(nv)
+                            neighbor_counts[nvi] = neighbor_counts.get(nvi, 0) + int(cnt)
+                            neighbor_min_edge.setdefault(nvi, 0.0)
+
+                if neighbor_min_edge:
+                    best_neighbor = min(neighbor_min_edge, key=lambda k: (neighbor_min_edge[k], -neighbor_counts[k]))
+                    if area > 10 and neighbor_min_edge[best_neighbor] > veto_threshold:
+                        continue
+                    sub_mat[comp_mask] = best_neighbor
 
         # Pass 2: Assign unique region IDs using connectedComponents for 100% coverage
         regions_matrix = np.zeros((h, w), dtype=np.int32)
@@ -226,100 +278,6 @@ class RegionSegmenter:
                 next_region_id += 1
 
         return regions_matrix, region_colors
-
-    def _get_region_pbnify(self, mat: np.ndarray, covered: np.ndarray, x: int, y: int, width: int, height: int) -> dict:
-        """
-        Implementation of pbnify's getRegion function.
-        Uses deque-based flood fill for O(1) pops.
-        """
-        region = {"value": mat[y, x], "x": [], "y": []}
-        value = mat[y, x]
-
-        # Queue-based flood fill
-        queue = deque([[x, y]])
-
-        while queue:
-            coord = queue.popleft()  # O(1)
-            cx, cy = coord[0], coord[1]
-
-            if not covered[cy, cx] and mat[cy, cx] == value:
-                region["x"].append(cx)
-                region["y"].append(cy)
-                covered[cy, cx] = True  # Update the main covered array
-
-                # Add 4-connected neighbors
-                if cx > 0:
-                    queue.append([cx - 1, cy])
-                if cx < width - 1:
-                    queue.append([cx + 1, cy])
-                if cy > 0:
-                    queue.append([cx, cy - 1])
-                if cy < height - 1:
-                    queue.append([cx, cy + 1])
-
-        return region
-
-    def _remove_region_pbnify(self, mat: np.ndarray, region: dict):
-        """
-        Implementation of pbnify's removeRegion function, enhanced with edge-awareness.
-        Merges small region with the neighbor separated by the WEAKEST edge.
-        """
-        if not region["x"]:
-            return
-
-        x_coords = np.array(region["x"])
-        y_coords = np.array(region["y"])
-        region_value = region["value"]
-        h, w = mat.shape
-
-        # Find all neighbor pixels (4-connected) that are not part of this region
-        neighbor_min_edge: dict[int, float] = {}
-        neighbor_counts: dict[int, int] = {}
-
-        # Check all boundary pixels of the region
-        for x, y in zip(x_coords, y_coords, strict=True):
-            for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-                nx, ny = x + dx, y + dy
-                if 0 <= nx < w and 0 <= ny < h:
-                    neighbor_val = mat[ny, nx]
-                    if neighbor_val != region_value:
-                        edge_val = 0.0
-                        if self.edge_weight_map is not None:
-                            edge_val = max(self.edge_weight_map[y, x], self.edge_weight_map[ny, nx])
-
-                        neighbor_counts[neighbor_val] = neighbor_counts.get(neighbor_val, 0) + 1
-                        if neighbor_val not in neighbor_min_edge or edge_val < neighbor_min_edge[neighbor_val]:
-                            neighbor_min_edge[neighbor_val] = edge_val
-
-        # Pick neighbor with the weakest boundary edge (breaking ties by longest shared boundary)
-        if neighbor_min_edge:
-            best_neighbor = min(neighbor_min_edge, key=lambda k: (neighbor_min_edge[k], -neighbor_counts[k]))
-            min_edge = neighbor_min_edge[best_neighbor]
-
-            # Hard Veto: If the weakest boundary is still a strong edge,
-            # don't merge. This preserves small geometric details.
-            # Scaling: higher strength makes the veto more sensitive.
-            # ONLY apply veto if region is large enough to survive vectorization (> 10 px)
-            if len(x_coords) > 10:
-                veto_threshold = max(0.2, 0.9 - (self.lineart_strength * 0.8))
-                if min_edge > veto_threshold:
-                    return  # Skip merge! Preserve this small detail.
-
-            new_value = best_neighbor
-        else:
-            # Fallback to original pbnify logic if no neighbors found
-            new_value = region_value
-            if y_coords[0] > 0:
-                new_value = mat[y_coords[0] - 1, x_coords[0]]
-            else:
-                y = y_coords[0]
-                while y < h and mat[y, x_coords[0]] == region_value:
-                    y += 1
-                if y < h:
-                    new_value = mat[y, x_coords[0]]
-
-        # Assign all pixels in the region to the new value
-        mat[y_coords, x_coords] = new_value
 
     def build_adjacency_graph(self, regions: np.ndarray) -> nx.Graph:
         """
@@ -464,13 +422,19 @@ class RegionSegmenter:
 
         return shared_borders
 
-    def segment(self, quantized: np.ndarray, colors: np.ndarray) -> RegionData:
+    def segment(
+        self,
+        quantized: np.ndarray,
+        colors: np.ndarray,
+        color_id_matrix: np.ndarray | None = None,
+    ) -> RegionData:
         """
         Complete segmentation pipeline.
 
         Args:
             quantized: Quantized image (BGR format)
             colors: Color centers in LAB space
+            color_id_matrix: Optional precomputed 1-indexed [H, W] int32 color ID matrix from Stage 3
 
         Returns:
             RegionData with segmented regions, borders, and adjacency graph
@@ -482,8 +446,11 @@ class RegionSegmenter:
                 self.edge_weight_map = cv2.resize(self.edge_weight_map, (w, h), interpolation=cv2.INTER_LINEAR)
 
         # High-quality PBNify-inspired segmentation
-        color_id_matrix = self._create_color_id_matrix(quantized, colors)
-        smoothed = self._smooth_pbnify_vectorized(color_id_matrix)
+        if color_id_matrix is not None and color_id_matrix.shape == quantized.shape[:2]:
+            color_ids = color_id_matrix.astype(np.int32, copy=False)
+        else:
+            color_ids = self._create_color_id_matrix(quantized, colors)
+        smoothed = self._smooth_pbnify_vectorized(color_ids)
         if self.use_thin_cleanup and self.min_region_width > 1:
             smoothed = self._thin_region_cleanup(smoothed, self.min_region_width)
         segmented, initial_region_colors = self._get_regions_pbnify(smoothed)
@@ -521,12 +488,22 @@ class RegionSegmenter:
         # Use a safe counter for new island IDs to avoid collisions
         next_id = int(np.max(region_ids)) + 1 if len(region_ids) > 0 else 1
 
-        for region_id in region_ids:
-            # Create mask for this region
-            mask = (segmented == region_id).astype(np.uint8) * 255
+        # Compute per-region bounding boxes in a single C pass
+        bboxes = ndimage.find_objects(segmented)
 
-            # Find contours with 2-level hierarchy to preserve interior holes
-            contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        for region_id in region_ids:
+            rid_int = int(region_id)
+            slc = bboxes[rid_int - 1] if rid_int - 1 < len(bboxes) else None
+            if slc is None:
+                continue
+            sy, sx = slc
+            # Create cropped mask for this region
+            mask = (segmented[sy, sx] == rid_int).astype(np.uint8) * 255
+
+            # Find contours with 2-level hierarchy to preserve interior holes, offset to full-image coords
+            contours, hierarchy = cv2.findContours(
+                mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE, offset=(sx.start, sy.start)
+            )
 
             if contours and hierarchy is not None:
                 hier = hierarchy[0]
