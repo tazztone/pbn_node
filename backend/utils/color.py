@@ -167,6 +167,18 @@ def cv_to_std_lab(lab: np.ndarray) -> np.ndarray:
     return std
 
 
+def std_to_cv_lab(std_lab: np.ndarray) -> np.ndarray:
+    """
+    Convert standard LAB (L: 0-100, a: -128-127, b: -128-127) to OpenCV LAB
+    (L: 0-255, a: 0-255, b: 0-255).
+    """
+    cv_lab = np.empty_like(std_lab, dtype=np.float32)
+    cv_lab[..., 0] = np.clip(std_lab[..., 0] * 2.55, 0.0, 255.0)
+    cv_lab[..., 1] = np.clip(std_lab[..., 1] + 128.0, 0.0, 255.0)
+    cv_lab[..., 2] = np.clip(std_lab[..., 2] + 128.0, 0.0, 255.0)
+    return cv_lab
+
+
 def prune_and_sort_palette(palette: ColorPalette, region_colors: dict[int, int]) -> tuple[ColorPalette, dict[int, int]]:
     """
     Prune palette entries with zero surviving regions and sort remaining colors

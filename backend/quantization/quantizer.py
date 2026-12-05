@@ -9,7 +9,7 @@ from kneed import KneeLocator
 from sklearn.cluster import KMeans
 
 from ..models import ColorPalette, PerceptionInputs
-from ..utils.color import cv_to_std_lab
+from ..utils.color import cv_to_std_lab, std_to_cv_lab
 
 
 class ColorQuantizer:
@@ -23,6 +23,8 @@ class ColorQuantizer:
         use_palette_merge: bool = True,
         ciede2000_merge_thresh: float = 10.0,
         use_ciede2000: bool = True,
+        chroma_weight: float = 1.25,
+        shadow_lift: float = 0.25,
     ):
         """Initialize quantizer with default parameters."""
         self.min_k = 2
@@ -34,8 +36,21 @@ class ColorQuantizer:
         self.use_palette_merge = use_palette_merge
         self.ciede2000_merge_thresh = ciede2000_merge_thresh
         self.use_ciede2000 = use_ciede2000
+        self.chroma_weight = chroma_weight
+        self.shadow_lift = shadow_lift
         self.max_fit_pixels = 50_000
         self.last_color_id_matrix: np.ndarray | None = None
+
+    @staticmethod
+    def _lift_shadows_std_lab(std_lab: np.ndarray, shadow_lift: float) -> np.ndarray:
+        """Apply smooth gamma toe-lift to standard LAB L* channel [0..100] for dark-tone separation."""
+        if shadow_lift <= 0.0:
+            return std_lab
+        out = std_lab.copy()
+        t = np.clip(out[:, 0] / 100.0, 0.0, 1.0)
+        gamma = 1.0 / (1.0 + 0.8 * float(shadow_lift))
+        out[:, 0] = (np.power(t, gamma) * 100.0).astype(np.float32)
+        return out
 
     def _blend_with_albedo(self, lab_image: np.ndarray, albedo: np.ndarray, material_weight: float) -> np.ndarray:
         """Helper to blend LAB pixels with albedo pixels."""
@@ -112,13 +127,12 @@ class ColorQuantizer:
         else:
             fit_pixels = pixels
 
-        # Calculate chroma (saturation) in LAB space for weighting
-        a = fit_pixels[:, 1] - 128.0
-        b = fit_pixels[:, 2] - 128.0
-        chroma = np.sqrt(a**2 + b**2)
+        # Convert OpenCV LAB to standard CIELAB so L* [0..100] is not 2.55x overweighted vs a*, b*
+        std_pixels = cv_to_std_lab(fit_pixels)
+        chroma = np.hypot(std_pixels[:, 1], std_pixels[:, 2])
 
-        # Add a small base weight
-        weights = chroma + 10.0
+        # Base weight floor keeps dark low-chroma pixels from being starved while boosting accents
+        weights = chroma + 15.0
 
         # Boost foreground weights when depth map is supplied
         if depth is not None and depth_priority > 0.0:
@@ -134,19 +148,28 @@ class ColorQuantizer:
                 dm = cv2.resize(dm, (w, h), interpolation=cv2.INTER_LINEAR)
             weights = weights * (1.0 + 4.0 * float(detail_strength) * np.clip(dm.reshape(-1), 0.0, 1.0))
 
+        # Build clustering feature space with optional non-destructive shadow toe-lift and chroma scaling
+        clust_pixels = self._lift_shadows_std_lab(std_pixels, self.shadow_lift).copy()
+        cw = float(self.chroma_weight)
+        if cw != 1.0:
+            clust_pixels[:, 1] *= cw
+            clust_pixels[:, 2] *= cw
+
         # Deterministic subsampling for fast K-means fitting on large images
         if len(fit_pixels) > self.max_fit_pixels:
             rng = np.random.default_rng(42)
             sample_idx = rng.choice(len(fit_pixels), self.max_fit_pixels, replace=False)
-            train_pixels = fit_pixels[sample_idx]
+            train_clust = clust_pixels[sample_idx]
+            train_fit = fit_pixels[sample_idx]
             train_weights = weights[sample_idx]
         else:
-            train_pixels = fit_pixels
+            train_clust = clust_pixels
+            train_fit = fit_pixels
             train_weights = weights
 
         # Clamp effective_k to available distinct colors to avoid sklearn ConvergenceWarning
-        num_unique = int(len(np.unique(self._pack_lab(train_pixels))))
-        effective_k = max(1, min(k, len(train_pixels), num_unique))
+        num_unique = int(len(np.unique(self._pack_lab(train_fit))))
+        effective_k = max(1, min(k, len(train_clust), num_unique))
         kmeans = KMeans(
             n_clusters=effective_k,
             init="k-means++",
@@ -154,11 +177,29 @@ class ColorQuantizer:
             n_init=10,
             random_state=42,
         )
-        kmeans.fit(train_pixels, sample_weight=train_weights)
-        centers = kmeans.cluster_centers_
+        kmeans.fit(train_clust, sample_weight=train_weights)
 
-        # Predict labels for all pixels
-        labels = kmeans.predict(fit_pixels)
+        # Predict labels for all pixels in clustering space
+        labels = kmeans.predict(clust_pixels)
+
+        # Recover true unlifted OpenCV LAB centers from assigned pixels so blacks stay faithful
+        counts = np.bincount(labels, minlength=effective_k)
+        raw_centers_std = kmeans.cluster_centers_.astype(np.float32).copy()
+        if cw != 1.0:
+            raw_centers_std[:, 1] /= cw
+            raw_centers_std[:, 2] /= cw
+        if self.shadow_lift > 0.0:
+            inv_gamma = 1.0 + 0.8 * float(self.shadow_lift)
+            t_c = np.clip(raw_centers_std[:, 0] / 100.0, 0.0, 1.0)
+            raw_centers_std[:, 0] = (np.power(t_c, inv_gamma) * 100.0).astype(np.float32)
+        fallback_cv = std_to_cv_lab(raw_centers_std)
+
+        centers = np.empty((effective_k, 3), dtype=np.float32)
+        for ci in range(effective_k):
+            if counts[ci] > 0:
+                centers[ci] = np.mean(fit_pixels[labels == ci], axis=0)
+            else:
+                centers[ci] = fallback_cv[ci]
 
         # Create quantized image
         quantized_pixels = centers[labels]
@@ -307,6 +348,7 @@ class ColorQuantizer:
         if upper_k <= self.min_k:
             return max(self.min_k, upper_k)
 
+        std_pixels = cv_to_std_lab(pixels)
         k_range = range(self.min_k, upper_k + 1)
         inertias = []
 
@@ -318,7 +360,7 @@ class ColorQuantizer:
                 n_init=3,
                 random_state=42,
             )
-            kmeans.fit(pixels)
+            kmeans.fit(std_pixels)
             inertias.append(kmeans.inertia_)
 
         try:
@@ -463,9 +505,10 @@ class ColorQuantizer:
         detail_mask = perception.detail_mask if (perception is not None and perception.detail_strength > 0.0) else None
         detail_strength = perception.detail_strength if (perception is not None and detail_mask is not None) else 0.0
 
+        k_fit = min(k + max(2, k // 4), self.max_k) if (self.use_palette_merge and k >= 6) else k
         quantized_image, centers_lab, labels = self._kmeans_lab_with_labels(
             input_image,
-            k,
+            k_fit,
             albedo=albedo,
             material_weight=material_weight,
             depth=depth,
@@ -517,6 +560,20 @@ class ColorQuantizer:
                 if cluster_imp is not None:
                     new_imp = max(float(cluster_imp[i]), float(cluster_imp[j]))
                     cluster_imp = np.append(cluster_imp[mask], new_imp)
+                merged = True
+
+            # If over-clustering left more than k distinct colors, merge closest CIEDE2000 pairs down to k
+            while len(centers_lab) > k:
+                std_centers = cv_to_std_lab(centers_lab)
+                n = len(std_centers)
+                dists = skimage.color.deltaE_ciede2000(std_centers[:, np.newaxis, :], std_centers[np.newaxis, :, :])
+                dists[np.tril_indices(n)] = np.inf
+                min_idx = int(np.argmin(dists))
+                i, j = divmod(min_idx, n)
+                new_center = np.mean(centers_lab[[i, j]], axis=0)
+                mask = np.ones(n, dtype=bool)
+                mask[[i, j]] = False
+                centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
                 merged = True
 
         h, w = input_image.shape[:2]

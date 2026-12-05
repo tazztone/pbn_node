@@ -245,6 +245,8 @@ class ImageProcessor:
         self.quantizer.use_palette_merge = p.use_palette_merge
         self.quantizer.ciede2000_merge_thresh = p.ciede2000_merge_thresh
         self.quantizer.use_ciede2000 = p.use_ciede2000
+        self.quantizer.chroma_weight = p.chroma_weight
+        self.quantizer.shadow_lift = p.shadow_lift
 
         # Auto-albedo: estimate albedo via MSR if enabled
         if p.use_auto_albedo:

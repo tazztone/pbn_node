@@ -163,3 +163,20 @@ def test_processing_parameters_resolution_and_print_width_validation():
         ProcessingParameters(print_width_cm=-1.0)
     with pytest.raises(ValueError, match="print_width_cm"):
         ProcessingParameters(print_width_cm=250.0)
+
+
+@pytest.mark.unit
+def test_processing_parameters_chroma_weight_and_shadow_lift_validation():
+    assert ProcessingParameters().chroma_weight == pytest.approx(1.25)
+    assert ProcessingParameters(chroma_weight=2.0).chroma_weight == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="chroma_weight"):
+        ProcessingParameters(chroma_weight=0.2)
+    with pytest.raises(ValueError, match="chroma_weight"):
+        ProcessingParameters(chroma_weight=3.5)
+
+    assert ProcessingParameters().shadow_lift == pytest.approx(0.25)
+    assert ProcessingParameters(shadow_lift=0.0).shadow_lift == 0.0
+    with pytest.raises(ValueError, match="shadow_lift"):
+        ProcessingParameters(shadow_lift=-0.1)
+    with pytest.raises(ValueError, match="shadow_lift"):
+        ProcessingParameters(shadow_lift=1.2)

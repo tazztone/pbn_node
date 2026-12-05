@@ -81,6 +81,8 @@ class ProcessingParameters:
     numbers_density: float = 1.0
     max_processing_size: int = 1280
     print_width_cm: float = 0.0
+    chroma_weight: float = 1.25
+    shadow_lift: float = 0.25
 
     def __post_init__(self):
         # Validate simplification range
@@ -108,6 +110,10 @@ class ProcessingParameters:
             raise ValueError("max_processing_size must be 0 (native) or between 64 and 4096")
         if not (0.0 <= self.print_width_cm <= 200.0):
             raise ValueError("print_width_cm must be between 0.0 and 200.0")
+        if not (0.5 <= self.chroma_weight <= 3.0):
+            raise ValueError("chroma_weight must be between 0.5 and 3.0")
+        if not (0.0 <= self.shadow_lift <= 1.0):
+            raise ValueError("shadow_lift must be between 0.0 and 1.0")
 
 
 @dataclass

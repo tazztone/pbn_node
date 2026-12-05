@@ -493,6 +493,30 @@ class PaintByNumberNode(io.ComfyNode):
                     "(0 = pixel units). Emits exact mm width/height while preserving pixel viewBox."
                 ),
             ),
+            io.Float.Input(
+                "chroma_weight",
+                default=1.25,
+                min=0.5,
+                max=3.0,
+                step=0.05,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Emphasizes chromatic a*/b* channels during CIELAB K-means so small "
+                    "saturated accents keep dedicated palette slots instead of averaging into neutrals."
+                ),
+            ),
+            io.Float.Input(
+                "shadow_lift",
+                default=0.25,
+                min=0.0,
+                max=1.0,
+                step=0.05,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Non-destructive shadow toe-lift during clustering only, separating "
+                    "distinct dark tones while keeping final paint colors faithful."
+                ),
+            ),
         ]
 
     @classmethod
@@ -569,6 +593,8 @@ class PaintByNumberNode(io.ComfyNode):
         numbers_density=1.0,
         max_processing_size=1280,
         print_width_cm=0.0,
+        chroma_weight=1.25,
+        shadow_lift=0.25,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -596,6 +622,8 @@ class PaintByNumberNode(io.ComfyNode):
             numbers_density=numbers_density,
             max_processing_size=max_processing_size,
             print_width_cm=print_width_cm,
+            chroma_weight=chroma_weight,
+            shadow_lift=shadow_lift,
         )
 
         # 2. Apply preset overrides via dataclasses.replace

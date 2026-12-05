@@ -86,6 +86,8 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `numbers_density` | `1.0` | Controls repeated number labels inside large/winding regions (`0` = max 1 label/region; `1.0` = balanced; up to `3.0`). |
 | `max_processing_size` | `1280` | Normalizes internal processing long edge (`0` = native). Keeps 1K and 4K results consistent and fast while still vector-rendering raster outputs at full input resolution. |
 | `print_width_cm` | `0.0` | Optional physical print width in cm (`0` = pixel units); emits exact `mm` SVG `width`/`height` while keeping pixel `viewBox`. |
+| `chroma_weight` | `1.25` | Scales standard CIELAB `a*`/`b*` axes during K-means (`0.5`–`3.0`) so small saturated accents win palette slots over near-duplicate neutrals. |
+| `shadow_lift` | `0.25` | Non-destructive gamma toe-lift (`0.0`–`1.0`) applied only during K-means clustering to separate dark tones while keeping final paint colors faithful. |
 
 ### Presets
 
@@ -192,9 +194,12 @@ instead.
 2. **k selection.** An explicit `num_colors` is clamped to at least 2. Auto mode
    uses a deterministic sample and `kneed.KneeLocator` over `k=2..20`;
    near-monochrome images use `k=3`.
-3. **Clustering.** LAB K-means with `k-means++`, deterministic 50k-pixel
-   subsampling, chroma-weighted samples, and optional foreground weighting by
-   depth.
+3. **Clustering.** Standard CIELAB (`L* ∈ [0,100]`, `a*, b* ∈ [-128,127]`) K-means
+   with `k-means++`, deterministic 50k-pixel subsampling, chroma-weighted samples,
+   `chroma_weight` axis scaling, non-destructive `shadow_lift` toe-curve (final
+   palette centers are recomputed from unlifted pixels), and optional foreground
+   weighting by depth. When `use_palette_merge` is enabled and `k >= 6`, K-means
+   slightly over-clusters before merging so small accents survive neutral collapse.
 4. **Budget split.** When a segmentation mask exists and `k >= 4`, segments
    larger than 0.5% of the image share the color budget by area × priority
    (background 1.0, foreground `subject_priority`). At most `k` segments are
