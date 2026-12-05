@@ -72,3 +72,26 @@ def test_pipeline_with_shared_border_smoothing_high_coverage():
     assert "<svg" in res.svg_content
     assert rep.fill_coverage >= 0.98
     assert rep.render_coverage >= 0.99
+
+
+@pytest.mark.unit
+def test_shared_partition_unsmoothed_preserves_crisp_corners():
+    img = np.zeros((64, 64, 3), dtype=np.uint8)
+    img[:, :32] = [220, 40, 40]
+    img[:, 32:] = [40, 220, 40]
+    colors = np.array([[100, 150, 90], [150, 80, 150]], dtype=np.float32)
+    color_ids = np.ones((64, 64), dtype=np.int32)
+    color_ids[:, 32:] = 2
+
+    seg = RegionSegmenter(use_ciede2000=False, use_thin_cleanup=False, smoothing_kernel_size=1, min_region_size=10)
+    rd = seg.segment(img, colors, color_id_matrix=color_ids)
+
+    vec = Vectorizer(use_bezier_smooth=False)
+    polys, borders = vec.smooth_shared_partition(rd, simplification=1.0, smooth=False)
+
+    assert len(polys) == 2
+    assert sum(p.area for p in polys.values()) >= 63 * 63 * 0.98
+    # Unsmoothed straight vertical shared border should have just 2 endpoints
+    for b_list in borders.values():
+        assert len(b_list) == 1
+        assert len(b_list[0].coords) == 2

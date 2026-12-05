@@ -34,6 +34,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_preprocess": False,
         "auto_saliency": False,
         "smoothing_kernel_size": 9,
+        "use_bilateral": True,
+        "contrast_merge_thresh": 0.0,
     },
     "balanced": {
         "use_ciede2000": True,
@@ -48,6 +50,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_preprocess": True,
         "auto_saliency": False,
         "smoothing_kernel_size": 9,
+        "use_bilateral": True,
+        "contrast_merge_thresh": 0.0,
     },
     "portrait": {
         "use_ciede2000": True,
@@ -62,20 +66,24 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_preprocess": True,
         "auto_saliency": True,
         "smoothing_kernel_size": 7,
+        "use_bilateral": True,
+        "contrast_merge_thresh": 25.0,
     },
     "flat_art": {
         "use_ciede2000": True,
         "use_palette_merge": True,
-        "ciede2000_merge_thresh": 6.5,
-        "use_thin_cleanup": True,
+        "ciede2000_merge_thresh": 5.0,
+        "use_thin_cleanup": False,
         "min_region_width": 3,
         "use_shared_borders": True,
         "label_mode": "polylabel",
-        "use_bezier_smooth": True,
+        "use_bezier_smooth": False,
         "use_auto_albedo": False,
-        "auto_preprocess": True,
-        "auto_saliency": True,
-        "smoothing_kernel_size": 5,
+        "auto_preprocess": False,
+        "auto_saliency": False,
+        "smoothing_kernel_size": 1,
+        "use_bilateral": False,
+        "contrast_merge_thresh": 22.0,
     },
     "landscape": {
         "use_ciede2000": True,
@@ -90,6 +98,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_preprocess": True,
         "auto_saliency": False,
         "smoothing_kernel_size": 11,
+        "use_bilateral": True,
+        "contrast_merge_thresh": 0.0,
     },
 }
 
@@ -224,7 +234,7 @@ class PaintByNumberNode(io.ComfyNode):
                 "num_colors",
                 default=24,
                 min=0,
-                max=40,
+                max=48,
                 tooltip=(
                     "How many unique paint pots you want. Use 0 for 'Auto' mode. "
                     "Beginners should start with 8-12 colors. High-detail projects "
@@ -400,11 +410,11 @@ class PaintByNumberNode(io.ComfyNode):
             io.Int.Input(
                 "smoothing_kernel_size",
                 default=9,
-                min=3,
+                min=1,
                 max=21,
                 step=2,
                 advanced=True,
-                tooltip="(Advanced) Size of the majority smoothing kernel (must be odd).",
+                tooltip="(Advanced) Size of the majority smoothing kernel (odd; 1 = off / bypass).",
             ),
             io.Int.Input(
                 "min_region_size",
@@ -470,7 +480,7 @@ class PaintByNumberNode(io.ComfyNode):
             ),
             io.Int.Input(
                 "max_processing_size",
-                default=1280,
+                default=1600,
                 min=0,
                 max=4096,
                 step=64,
@@ -527,6 +537,28 @@ class PaintByNumberNode(io.ComfyNode):
                 tooltip=(
                     "(Advanced) Opacity of faint region boundaries in colored mode (0 = off). "
                     "Helps verify adjacent similar colors stay distinct; COLORED_PREVIEW stays clean."
+                ),
+            ),
+            io.Boolean.Input(
+                "use_bilateral",
+                default=True,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Apply edge-preserving bilateral blur in Stage 1. "
+                    "Disable for crisp pre-stylized/cel-shaded inputs."
+                ),
+            ),
+            io.Float.Input(
+                "contrast_merge_thresh",
+                default=0.0,
+                min=0.0,
+                max=60.0,
+                step=1.0,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) CIELAB Delta-E gate protecting small high-contrast details "
+                    "(e.g. eyes, eyebrows, hair highlights) from blind area/width merging "
+                    "(0 = off; 20-25 recommended for flat art/portraits)."
                 ),
             ),
         ]
@@ -603,11 +635,13 @@ class PaintByNumberNode(io.ComfyNode):
         print_stroke_width=0.8,
         custom_palette="",
         numbers_density=1.0,
-        max_processing_size=1280,
+        max_processing_size=1600,
         print_width_cm=0.0,
         chroma_weight=1.25,
         shadow_lift=0.25,
         colored_outline_opacity=0.25,
+        use_bilateral=True,
+        contrast_merge_thresh=0.0,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -638,6 +672,8 @@ class PaintByNumberNode(io.ComfyNode):
             chroma_weight=chroma_weight,
             shadow_lift=shadow_lift,
             colored_outline_opacity=colored_outline_opacity,
+            use_bilateral=use_bilateral,
+            contrast_merge_thresh=contrast_merge_thresh,
         )
 
         # 2. Apply preset overrides via dataclasses.replace

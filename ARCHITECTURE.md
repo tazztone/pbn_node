@@ -77,18 +77,20 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `edge_influence` | `0.3` | How strongly lineart pushes quantizer input toward flat albedo near edges, `0.0`–`1.0`. |
 | `use_auto_albedo` | `false` | Estimate shadow-free albedo with multiscale Retinex. |
 | `auto_preprocess` | `false` | Adapt bilateral blur strength automatically to input flatness (lighter blur on flat art, full denoising on photos). |
-| `smoothing_kernel_size` | `9` | Majority-vote kernel size, odd, `3`–`21`. |
+| `smoothing_kernel_size` | `9` | Majority-vote kernel size, odd, `1`–`21` (`1` = bypass Stage 4 majority smoothing). |
 | `min_region_size` | `0` | Minimum region area in pixels. `0` auto-scales to image resolution. |
 | `max_regions` | `0` | Optional maximum region count cap (`0` = unlimited); merges cheapest low-importance regions via RAG. |
 | `print_line_color` | `#888888` | Hex color for outlines and numbers in `outline` / `print_svg` modes (light gray lets pale paint cover lines easily). |
 | `print_stroke_width` | `0.8` | Stroke width for outlines in `outline` / `print_svg` modes, `0.2`–`5.0`. |
 | `custom_palette` | `""` | Optional fixed physical paint set (`acrylic_12`, `acrylic_24`, JSON, or `#RRGGBB, Name` lines) snapped via CIEDE2000. |
 | `numbers_density` | `1.0` | Controls repeated number labels inside large/winding regions (`0` = max 1 label/region; `1.0` = balanced; up to `3.0`). |
-| `max_processing_size` | `1280` | Normalizes internal processing long edge (`0` = native). Keeps 1K and 4K results consistent and fast while still vector-rendering raster outputs at full input resolution. |
+| `max_processing_size` | `1600` | Normalizes internal processing long edge (`0` = native). Keeps 1.5K stylized art at native pixels while normalizing 3K–4K photos and vector-rendering raster outputs at full input resolution. |
 | `print_width_cm` | `0.0` | Optional physical print width in cm (`0` = pixel units); emits exact `mm` SVG `width`/`height` while keeping pixel `viewBox`. |
 | `chroma_weight` | `1.25` | Scales standard CIELAB `a*`/`b*` axes during K-means (`0.5`–`3.0`) so small saturated accents win palette slots over near-duplicate neutrals. |
 | `shadow_lift` | `0.25` | Non-destructive gamma toe-lift (`0.0`–`1.0`) applied only during K-means clustering to separate dark tones while keeping final paint colors faithful. |
 | `colored_outline_opacity` | `0.25` | Opacity of faint 1px shared-border outlines in numbered `colored` mode (`0.0`–`1.0`); `COLORED_PREVIEW` stays clean (`0.0`). |
+| `use_bilateral` | `true` | Apply Stage 1 bilateral blur. Disable (`false`) for crisp pre-stylized/cel-shaded art. |
+| `contrast_merge_thresh` | `0.0` | CIELAB ΔE gate (`0.0`–`60.0`) protecting small high-contrast details (eyes, eyebrows, hair highlights) from blind area/width merging (`0` = off). |
 
 ### Presets
 
@@ -96,14 +98,14 @@ Non-custom presets overwrite the preset-controlled widgets; `custom` leaves
 manual values untouched. The JavaScript preview duplicates this table, so
 update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
 
-| Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Auto-preprocess | Auto-saliency | Smooth kernel |
-|---|---|---|---|---|---|---|---|---|---|---|
-| `fast` | off | 10.0 | off / 5 | off | centroid | off | off | off | off | 9 |
-| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on | off | 9 |
-| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on | on | 7 |
-| `flat_art` | on | 6.5 | on / 3 | on | polylabel | on | off | on | on | 5 |
-| `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on | off | 11 |
-| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+| Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Bilateral / Auto-prep | Auto-saliency | Smooth kernel | Contrast gate ΔE |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `fast` | off | 10.0 | off / 5 | off | centroid | off | off | on / off | off | 9 | 0.0 |
+| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on / on | off | 9 | 0.0 |
+| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on / on | on | 7 | 25.0 |
+| `flat_art` | on | 5.0 | off / 3 | on | polylabel | off | off | off / off | off | 1 | 22.0 |
+| `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on / on | off | 11 | 0.0 |
+| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
 
 ### Outputs
 

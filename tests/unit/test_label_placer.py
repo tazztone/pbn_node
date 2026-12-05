@@ -308,3 +308,11 @@ class TestLabelPlacer:
         ld_2048 = placer.place_labels({1: big_2048}, width=2048, height=2048)
         assert ld_512.font_sizes[1] == 12
         assert ld_2048.font_sizes[1] == 48
+
+    def test_place_labels_skips_ultra_thin_high_area_ribbon(self):
+        """A long 3px-wide ribbon (area=210, radius=1.5) is skipped instead of stamped with overflowing text."""
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0)
+        ribbon = Polygon([(10, 10), (80, 10), (80, 13), (10, 13)])  # area=210, max inscribed radius=1.5
+        ld = placer.place_labels({1: ribbon}, width=100, height=100)
+        assert 1 not in ld.positions
+        assert 1 in ld.skipped_regions

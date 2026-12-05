@@ -324,14 +324,15 @@ class ImageProcessor:
         self.vectorizer.use_bezier_smooth = p.use_bezier_smooth
         updated_region_colors = dict(region_data.region_colors)
 
-        # Topology-preserving junction-pinned shared-border smoothing
-        if p.use_bezier_smooth and p.use_shared_borders and region_data.shared_borders and region_data.frame_borders:
+        # Topology-preserving junction-pinned shared-border partition (with optional Chaikin smoothing)
+        if p.use_shared_borders and region_data.shared_borders and region_data.frame_borders:
             cleaned_regions, simplified_borders = self.vectorizer.smooth_shared_partition(
                 region_data,
                 p.simplification,
                 barrier_map=barrier_map,
                 detail_mask=detail_mask,
                 detail_strength=detail_strength,
+                smooth=p.use_bezier_smooth,
             )
             return self._renumber_regions(cleaned_regions, updated_region_colors, simplified_borders)
 

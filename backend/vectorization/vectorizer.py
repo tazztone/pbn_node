@@ -305,6 +305,7 @@ class Vectorizer:
         barrier_map: np.ndarray | None = None,
         detail_mask: np.ndarray | None = None,
         detail_strength: float = 0.0,
+        smooth: bool = True,
     ) -> tuple[dict[int, Polygon], dict[int, list[LineString]]]:
         """
         Smooth every unique internal shared border chain once (pinning junction endpoints),
@@ -351,7 +352,7 @@ class Vectorizer:
                         if float(np.mean(detail_mask[dys, dxs])) * detail_strength > 0.7:
                             iters = 1
 
-                    if (is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3):
+                    if smooth and ((is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3)):
                         smooth_pts = self.chaikin_smooth_linestring(s_pts, closed=is_closed, iterations=iters)
                         cached = LineString(smooth_pts)
                     else:

@@ -459,6 +459,7 @@ class LabelPlacer:
         eff_min_fs = max(4, int(round(self.min_font_size * res_scale)))
         eff_tiny_fs = max(4, int(round(self.tiny_font_size * res_scale)))
         eff_max_fs = max(eff_min_fs, int(round(self.max_font_size * res_scale)))
+        min_legible_radius = max(3.5, eff_tiny_fs * 0.65)
 
         # Prioritize larger regions so small neighboring specks cannot steal their label slot
         sorted_regions = sorted(
@@ -508,16 +509,20 @@ class LabelPlacer:
                         # Position is on a line! Try fallback chain
                         label_position = self._find_fallback_position(polygon)
 
-                # Calculate font size (reuse polylabel_pt when available to avoid duplicate call)
+                # Check inscribed radius: skip stamping overflowing numbers on ultra-thin features
+                radius = (
+                    float(polylabel_pt.distance(polygon.boundary))
+                    if polylabel_pt is not None
+                    else self.inscribed_circle_radius(polygon)
+                )
+                if radius < min_legible_radius:
+                    skipped_regions.add(region_id)
+                    continue
+
+                # Calculate font size from inscribed radius
                 if is_too_small:
                     font_size = eff_tiny_fs
-                elif polylabel_pt is not None:
-                    radius = float(polylabel_pt.distance(polygon.boundary))
-                    fs = int(radius * self.font_size_factor)
-                    min_fs = eff_tiny_fs if polygon.area < eff_small_font_area else eff_min_fs
-                    font_size = max(min_fs, min(eff_max_fs, fs))
                 else:
-                    radius = self.inscribed_circle_radius(polygon)
                     fs = int(radius * self.font_size_factor)
                     min_fs = eff_tiny_fs if polygon.area < eff_small_font_area else eff_min_fs
                     font_size = max(min_fs, min(eff_max_fs, fs))
