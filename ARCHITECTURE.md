@@ -318,8 +318,10 @@ swatch, hex, RGB values (or paint name when `custom_palette` is used), and area 
   grayscale class ids or 24-bit RGB (`r×65536 + g×256 + b`).
 - SVGs are written to ComfyUI's temp directory with SHA-256 content-addressed
   names (first 16 hex chars), exclusive-create semantics, and a thread pool.
-- `js/pbn_preview.js` registers a DOM widget that renders the SVG as a live,
-  zoomable image and keeps the preset widgets synchronized in both directions.
+- `js/pbn_preview.js` registers a DOM widget that renders the SVG inline with
+  clickable palette swatches (highlighting `data-color-index` groups), a
+  "Copy to `custom_palette`" button for quick manual palette editing, and
+  bidirectional preset widget sync.
 
 ## Repository layout
 
@@ -444,8 +446,9 @@ Design rules:
 
 Open items:
 
-- **Interactive palette controls** — V3 frontend widgets to merge or split
-  colors before generation.
+- **Interactive palette controls** — basic swatch highlighting and
+  copy-to-`custom_palette` are implemented in `js/pbn_preview.js`; future work
+  could add direct in-node color merge/split sliders.
 - **Tighter quality guards** — converge speck-ratio limits toward 0.30 as
   small-region aggregation improves.
 - **Research** — SAM 3.1 / DA3 / Sapiens2 masks for semantic priority, and

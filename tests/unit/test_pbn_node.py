@@ -370,3 +370,21 @@ class TestPaintByNumberNode:
         assert out_colored[0].shape == (1, 256, 256, 3)
         assert out_colored[4].shape == (1, 256, 256, 3)
         assert out_quant[0].shape == (1, 256, 256, 3)
+
+    def test_ui_palette_payload_and_svg_color_index_tags(self, sample_image_tensor, temp_dir):
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=sample_image_tensor,
+                num_colors=4,
+                preset="fast",
+            )
+        svg_out = out[1]
+        color_count = out[2]
+        assert "pbn_palette" in out.ui
+        assert len(out.ui["pbn_palette"]) == 1
+        entries = out.ui["pbn_palette"][0]
+        assert len(entries) == color_count
+        assert entries[0]["index"] == 1
+        assert entries[0]["hex"].startswith("#")
+        assert "coverage" in entries[0]
+        assert 'data-color-index="1"' in svg_out

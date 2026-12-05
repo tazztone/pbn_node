@@ -608,6 +608,7 @@ class PaintByNumberNode(io.ComfyNode):
         color_counts = []
         palette_charts = []
         colored_previews = []
+        palette_payloads = []
 
         api = ComfyAPISync()
         processor = ImageProcessor()
@@ -642,27 +643,29 @@ class PaintByNumberNode(io.ComfyNode):
             else:
                 detail_i = None
 
-            result_tensor, svg_content, color_count, chart_tensor, preview_tensor = cls._execute_single(
-                img_i,
-                lineart_i,
-                seg_i,
-                processor,
-                renderer,
-                api,
-                proc_params,
-                lineart_strength=lineart_strength,
-                subject_priority=subject_priority,
-                material_weight=material_weight,
-                edge_influence=edge_influence,
-                segmentation_format=segmentation_format,
-                invert_lineart=invert_lineart,
-                depth_t=depth_i,
-                depth_strength=depth_strength,
-                invert_depth=invert_depth,
-                normals_t=normals_i,
-                normals_strength=normals_strength,
-                detail_t=detail_i,
-                detail_strength=detail_strength,
+            result_tensor, svg_content, color_count, chart_tensor, preview_tensor, palette_entries = (
+                cls._execute_single(
+                    img_i,
+                    lineart_i,
+                    seg_i,
+                    processor,
+                    renderer,
+                    api,
+                    proc_params,
+                    lineart_strength=lineart_strength,
+                    subject_priority=subject_priority,
+                    material_weight=material_weight,
+                    edge_influence=edge_influence,
+                    segmentation_format=segmentation_format,
+                    invert_lineart=invert_lineart,
+                    depth_t=depth_i,
+                    depth_strength=depth_strength,
+                    invert_depth=invert_depth,
+                    normals_t=normals_i,
+                    normals_strength=normals_strength,
+                    detail_t=detail_i,
+                    detail_strength=detail_strength,
+                )
             )
 
             result_images.append(result_tensor)
@@ -670,6 +673,7 @@ class PaintByNumberNode(io.ComfyNode):
             color_counts.append(color_count)
             palette_charts.append(chart_tensor)
             colored_previews.append(preview_tensor)
+            palette_payloads.append(palette_entries)
 
         # 5. Finalize outputs
         final_image = torch.stack(result_images, dim=0)
@@ -688,6 +692,7 @@ class PaintByNumberNode(io.ComfyNode):
 
         ui_output = {
             "pbn_svg": svg_results,
+            "pbn_palette": palette_payloads,
         }
 
         # Non-list outputs must match declared STRING / INT types in ComfyUI
@@ -807,7 +812,25 @@ class PaintByNumberNode(io.ComfyNode):
         preview_rgb = cv2.cvtColor(preview_bgr, cv2.COLOR_BGR2RGB)
         preview_tensor = torch.from_numpy(preview_rgb.astype(np.float32) / 255.0)
 
-        return result_tensor, result.svg_content, result.color_palette.color_count, chart_tensor, preview_tensor
+        pal_names = result.color_palette.names
+        palette_entries = [
+            {
+                "index": idx + 1,
+                "hex": hx,
+                "name": pal_names[idx] if (pal_names is not None and idx < len(pal_names)) else None,
+                "coverage": round(coverages[idx], 1) if idx < len(coverages) else 0.0,
+            }
+            for idx, hx in enumerate(result.color_palette.hex_colors)
+        ]
+
+        return (
+            result_tensor,
+            result.svg_content,
+            result.color_palette.color_count,
+            chart_tensor,
+            preview_tensor,
+            palette_entries,
+        )
 
     @classmethod
     def _apply_preset(cls, params: ProcessingParameters, preset: str) -> ProcessingParameters:

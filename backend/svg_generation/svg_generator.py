@@ -83,6 +83,7 @@ class SVGGenerator:
         grouped_paths = self.group_paths_by_color(regions, colors, region_colors)
 
         # Generate paths for each color group
+        hex_to_index = {hx: idx + 1 for idx, hx in enumerate(colors.hex_colors)}
 
         for color_hex, region_ids in grouped_paths.items():
             fill_color = "#ffffff" if print_mode else color_hex
@@ -94,9 +95,11 @@ class SVGGenerator:
 
             group_sw = sw_str if print_mode else self.default_stroke_width
             stroke_width_attr = "" if fill_stroke == "none" else f' stroke-width="{group_sw}"'
+            c_idx = hex_to_index.get(color_hex)
+            idx_attr = f' data-color-index="{c_idx}"' if c_idx is not None else ""
 
             svg_parts.append(
-                f'  <g fill="{fill_color}" stroke="{fill_stroke}"{stroke_width_attr} fill-rule="evenodd">\n'
+                f'  <g fill="{fill_color}" stroke="{fill_stroke}"{stroke_width_attr} fill-rule="evenodd"{idx_attr}>\n'
             )
 
             for region_id in region_ids:
@@ -169,16 +172,18 @@ class SVGGenerator:
             # Use color index + 1 as the label text
             label_text = str(region_id)
             text_color = eff_stroke_color if print_mode else self.default_stroke_color
+            text_idx_attr = ""
 
             if region_colors and region_id in region_colors:
                 color_idx = region_colors[region_id]
                 label_text = str(color_idx + 1)
+                text_idx_attr = f' data-color-index="{color_idx + 1}"'
 
                 # For colored mode, ensure text is readable against the background
                 if not print_mode:
                     text_color = color_idx_to_text_color.get(color_idx, self.default_stroke_color)
 
-            svg_parts.append(f'    <text x="{x:.{prec}f}" ')
+            svg_parts.append(f'    <text{text_idx_attr} x="{x:.{prec}f}" ')
             svg_parts.append(f'y="{y:.{prec}f}" ')
             svg_parts.append(f'fill="{text_color}" ')
             svg_parts.append(f'font-size="{font_size}">{label_text}</text>\n')
