@@ -1,365 +1,434 @@
-# Architecture
+# pbn_node
 
-This document describes the internal structure of the `pbn_node` ComfyUI
-custom node — a modular, six-stage pipeline that transforms a raster image into
-a printable paint-by-number SVG template.
+`pbn_node` is a ComfyUI custom node (V3 API) that turns a raster image into a
+printable paint-by-number template: a perceptually quantized palette, vector
+regions with shared borders, numbered labels, and matching SVG, raster, and
+palette-chart outputs. Everything runs locally.
 
----
+This is the project's single technical document. `README.md` is a short
+pointer; usage, internals, testing, and roadmap live here.
 
+## At a glance
 
-## High-level overview
+| Area | Implementation |
+|---|---|
+| Runtime | Python 3.10+, ComfyUI V3 node API |
+| Color | LAB K-means, CIEDE2000 assignment and palette merge, perceptual sort |
+| Geometry | Shapely polygons, pixel-corner shared borders, Visvalingam-Whyatt simplification |
+| Perception | Optional segmentation, lineart, depth, and surface-normal priors |
+| Output | SVG, colored/outline raster, palette chart, unnumbered preview |
+| Tests | pytest with mocked ComfyUI modules and a quality-metrics suite |
 
+## Install and run
 
-The pipeline follows a strict **linear, single-pass** architecture. Each stage
-consumes the output of the previous stage and produces a well-typed dataclass
-result. No stage reaches back to a previous stage; all cross-stage communication
-is done via `backend/models.py` dataclasses.
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/tazztone/pbn_node
+pip install -r pbn_node/requirements.txt
+```
+
+Restart ComfyUI. The node appears under `image/process` as **Paint By Number**.
+It accepts ComfyUI `IMAGE` tensors and supports batches.
+
+## Node interface
+
+### Source and perception inputs
+
+| Input | Default | Effect |
+|---|---|---|
+| `image` | required | Source RGB image batch. |
+| `segmentation` | none | Optional class map. Splits the color budget per segment and makes segment boundaries hard barriers. |
+| `segmentation_format` | `auto` | `auto`, `grayscale` (0–N class ids), or `rgb_packed` (each unique RGB value is a class). |
+| `lineart` | none | Optional edge map (Canny, HED, SoftEdge, …). Biases quantization toward flat albedo near edges and attenuates smoothing across them. |
+| `lineart_strength` | `0.7` | Edge barrier strength, `0.0`–`1.0`. |
+| `invert_lineart` | `false` | Invert the edge map for black lines on white. |
+| `depth` | none | Optional depth map, bright = near. Sharpens silhouettes and adds depth barriers. |
+| `depth_strength` | `0.7` | Depth influence on preprocessing, segmentation, and barriers, `0.0`–`1.0`. |
+| `invert_depth` | `false` | Invert the depth map when near objects are dark. |
+| `normals` | none | Optional tangent-space normal map. Preserves creases where depth is continuous. |
+| `normals_strength` | `0.5` | Normal-crease influence, `0.0`–`1.0`. |
+
+### Core controls
+
+| Input | Default | Effect |
+|---|---|---|
+| `num_colors` | `24` | Paint-pot count. `0` selects `k` automatically (elbow method, capped at 20). |
+| `simplification` | `1.0` | Contour detail, `0.5`–`2.0`. Higher values are easier to paint and lose detail. |
+| `output_mode` | `colored` | `colored`, `outline`, `quantized`, or `print_svg`. |
+| `preset` | `balanced` | `fast`, `balanced`, `portrait`, or `custom`. |
+
+### Advanced controls
+
+| Input | Default | Effect |
+|---|---|---|
+| `use_ciede2000` | `true` | Use perceptual CIEDE2000 for pixel-to-palette assignment; otherwise squared LAB distance. |
+| `use_palette_merge` | `true` | Merge perceptually close palette entries iteratively. |
+| `ciede2000_merge_thresh` | `10.0` | Merge threshold in ΔE, `2.0`–`20.0`. Higher values condense the palette more. |
+| `use_thin_cleanup` | `true` | Merge thin ribbon regions that are hard to paint. |
+| `min_region_width` | `5` | Minimum ribbon width in pixels, `2`–`20`. |
+| `use_shared_borders` | `true` | Emit one shared boundary instead of two overlapping strokes; also seals raster gaps. |
+| `label_mode` | `polylabel` | `polylabel` (widest interior point) or `centroid` (faster, may fall outside concave shapes). |
+| `use_bezier_smooth` | `false` | Fit Catmull-Rom cubic Béziers to simplified contours. |
+| `subject_priority` | `2.0` | Weight multiplier for non-background segments, `1.0`–`5.0`. Also scales depth foreground weighting. |
+| `material_weight` | `0.5` | Albedo blend weight during quantization. `1.0` = pure albedo, `0.0` = original image. |
+| `edge_influence` | `0.3` | How strongly lineart pushes quantizer input toward flat albedo near edges, `0.0`–`1.0`. |
+| `use_auto_albedo` | `false` | Estimate shadow-free albedo with multiscale Retinex. |
+| `smoothing_kernel_size` | `9` | Majority-vote kernel size, odd, `3`–`21`. |
+| `min_region_size` | `0` | Minimum region area in pixels. `0` auto-scales to image resolution. |
+
+### Presets
+
+Non-custom presets overwrite the preset-controlled widgets; `custom` leaves
+manual values untouched. The JavaScript preview duplicates this table, so
+update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
+
+| Preset | CIEDE2000 | Palette merge | Thin cleanup | Shared borders | Label mode | Bézier | Auto-albedo |
+|---|---|---|---|---|---|---|---|
+| `fast` | off | on | off | off | centroid | off | off |
+| `balanced` | on | on | on | on | polylabel | off | off |
+| `portrait` | on | on | on | on | polylabel | off | on |
+| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+
+### Outputs
+
+| Output | Type | Content |
+|---|---|---|
+| `IMAGE` | IMAGE | Raster in the selected `output_mode`. |
+| `SVG` | STRING | SVG document. For batches, the string is the first frame; the UI preview carries all frames. |
+| `COLOR_COUNT` | INT | Palette size. For batches, the first frame. |
+| `PALETTE_CHART` | IMAGE | Printable numbered swatches with hex and RGB values. |
+| `COLORED_PREVIEW` | IMAGE | Unnumbered colored render of the final regions. |
+
+## Data flow
 
 ```
-ComfyUI Tensor Inputs
+IMAGE tensors [B, H, W, C]
         │
         ▼
-┌─────────────────────────────────────────────────┐
-│              PaintByNumberNode                  │  ← pbn_node.py
-│  (ComfyUI V3 API, preset resolution,            │
-│   tensor decoding, batch loop)                  │
-└────────────────────┬────────────────────────────┘
-                     │ ProcessingParameters + PerceptionInputs
-                     ▼
-┌─────────────────────────────────────────────────┐
-│               ImageProcessor                    │  ← pbn_pipeline.py
-│  Orchestrates all 6 stages, progress reporting  │
-└──┬──────────┬──────────┬──────────┬─────────────┘
-   │          │          │          │
-   ▼          ▼          ▼          ▼
-Stage 1    Stage 2    Stage 3    Stage 4   Stage 5   Stage 6
-Preproc.  Perception  Quantize  Segment  Vectorize  Label+SVG
-   │          │          │          │         │         │
-   └──────────┴──────────┴──────────┴─────────┴─────────┘
-                         │
-                         ▼
-                     SVGResult
-                         │
-               ┌─────────┴──────────┐
-               ▼                    ▼
-          PBNRenderer            SVG string
-          (raster output)        (vector output)
+PaintByNumberNode          presets, tensor decoding, batch loop
+        │
+        ▼
+ImageProcessor.process_array
+        │
+        ├─ Stage 1  Preprocess        bilateral + optional depth-guided silhouettes
+        ├─ Stage 2  Perception        normalize priors, build structural barrier map
+        ├─ Stage 3  Quantize          ColorPalette, quantized BGR, 1-based color ids
+        ├─ Stage 4  Segment           RegionData (polygons, borders, adjacency)
+        ├─ Stage 5  Vectorize         simplified polygons, borders, renumbered ids
+        └─ Stage 6  Finalize          labels, palette sort, SVGResult
+        │
+        ▼
+SVGResult ──► PBNRenderer (raster)  +  SVG string  +  palette chart
 ```
 
----
+The pipeline is strictly linear: each stage consumes the previous stage's
+result and never reaches backward. All cross-stage contracts live in
+`backend/models.py`.
 
-## Repository layout
-
-
-```
-pbn_node/
-│
-├── pbn_node.py               # ComfyUI node entry point & I/O layer
-├── pbn_pipeline.py           # Pipeline orchestrator (ImageProcessor)
-├── pbn_renderer.py           # Raster image renderer from SVGResult
-├── __init__.py               # ComfyUI registration
-│
-├── backend/
-│   ├── models.py             # ALL shared data contracts (dataclasses)
-│   ├── palette_chart.py      # Printable numbered swatch legend renderer
-│   │
-│   ├── preprocessing/
-│   │   ├── preprocessor.py       # Bilateral + depth-guided silhouette filter
-│   │   ├── depth.py              # Depth silhouettes, depth creases, normal edges
-│   │   ├── retinex.py            # Multiscale Retinex (auto-albedo)
-│   │
-│   ├── quantization/
-│   │   └── quantizer.py          # K-means (with depth priority) + CIEDE2000 palette merge
-│   │
-│   ├── segmentation/
-│   │   └── segmenter.py          # Joint guided smoothing, seg/depth barriers, shared borders
-│   │
-│   ├── vectorization/
-│   │   └── vectorizer.py         # Barrier-adaptive VW simplification, Bézier smoothing
-│   │
-│   ├── svg_generation/
-│   │   └── svg_generator.py      # Shared-border SVG path assembly
-│   │
-│   ├── labeling/
-│   │   └── label_placer.py       # Polylabel / centroid number placement
-│   │
-│   └── utils/
-│       ├── color.py              # LAB ↔ hex conversion & perceptual palette sorting
-│       └── filters.py            # O(N) 1-ch/2-ch guided filter & segmentation boundaries
-│
-├── js/                       # ComfyUI frontend extension (SVG preview widget)
-│
-└── tests/
-    ├── unit/                 # Unit tests per module
-    ├── integration/          # End-to-end pipeline tests
-    ├── conftest.py           # Shared fixtures & ComfyUI mocks
-    └── run_tests.py          # Test runner wrapper
-```
-
----
-
-## Data models
-
-
-All inter-stage contracts are defined in `backend/models.py`. Nothing outside
-this file defines shared data structures; stages import only from here.
-
-| Dataclass | Owner | Purpose |
+| Dataclass | Produced by | Purpose |
 |---|---|---|
-| `PerceptionInputs` | Input to pipeline | Container for all optional perception priors: albedo, segmentation mask, lineart, and their influence weights |
-| `ProcessingParameters` | Input to pipeline | All scalar configuration — `num_colors`, presets, smoothing kernel size, etc. |
-| `ColorPalette` | Stage 3 → 4, 5, 6 | LAB color array, hex strings, and total color count |
-| `RegionData` | Stage 4 → 5 | `{region_id: Polygon}`, color index map, shared border `LineString` dict, adjacency `nx.Graph` |
-| `LabelData` | Stage 6 | `{region_id: Point}` positions, per-region font sizes, and the set of regions too small to label |
-| `SVGResult` | Pipeline output | Assembled SVG string, `ColorPalette`, timing, `cleaned_regions`, `LabelData`, quantized raster, and `region_colors` |
+| `PerceptionInputs` | Node; auto-albedo added in Stage 3 | Optional priors plus influence weights and subject/background controls. |
+| `ProcessingParameters` | Node | All scalar processing configuration, including perception. |
+| `ColorPalette` | Stage 3 | LAB colors, hex strings, and palette size. |
+| `RegionData` | Stage 4 | `{region_id: Polygon}`, color-index map, shared-border `LineString`s, adjacency graph, and raster label matrix. |
+| `LabelData` | Stage 6 | Label positions, font sizes, and skipped regions. |
+| `SVGResult` | Stage 6 | SVG, palette, timings, regions, labels, quantized raster, region colors, and shared borders. |
 
-`PerceptionInputs` carries all optional influence weights with validated ranges
-enforced in `__post_init__`, preventing misconfigured calls from reaching the
-pipeline.
-
----
+`PerceptionInputs.__post_init__` and `ProcessingParameters.__post_init__`
+validate weights and ranges before work starts.
 
 ## Pipeline stages
 
-
-`ImageProcessor.process_array()` in `pbn_pipeline.py` executes all six stages
-sequentially, reporting progress via the ComfyUI V3 `api.execution.set_progress`
-hook.
+`ImageProcessor` keeps one instance of each module and reuses it for every
+frame in an execution. `process_array()` reports progress through
+`api.execution.set_progress` (1–6) and wraps failures in a `ValueError`.
 
 ### Stage 1 — Preprocessing
 
-This stage flattens the input signal before clustering.
+A bilateral filter (`d=15`, color/space σ `100`) flattens texture while keeping
+structural edges. Optional CLAHE is available through `use_clahe` on
+`ProcessingParameters` but is not a node widget.
 
-**Module:** `backend/preprocessing/preprocessor.py`
-
-A bilateral (edge-preserving) filter is applied using OpenCV's `bilateralFilter`.
-This flattens fine textures (skin pores, grass noise) while keeping structural
-edges crisp, making the downstream color quantizer work on a cleaner signal.
-The raw BGR image is passed through this filter by default.
+When depth is present, a guided filter of the original image (guided by depth)
+replaces the bilateral result in a band around depth discontinuities. The band
+is the dilated depth-edge map blurred and scaled by `depth_strength`, so
+foreground and background colors do not bleed across occlusion silhouettes.
 
 ### Stage 2 — Perception
 
-This stage assembles optional prior information like lineart or segmentation
-masks to guide the pipeline.
+Priors are resized to the image and combined into one structural
+`barrier_map` with per-pixel maximum:
 
+- lineart × `lineart_strength`
+- depth silhouettes × `depth_strength`
+- normal creases × `normals_strength`
+- depth creases at `0.35 × depth_strength`, only when no normal map is supplied
+- segmentation boundaries at fixed strength `0.9`
 
-### Stage 3 — Color Quantization
+The barrier map is the edge map for segmentation and for label exclusion. When
+none of segmentation, depth, or normals is supplied, plain lineart is used
+instead.
 
-This stage reduces the image to a target palette.
+### Stage 3 — Color quantization
 
-**Module:** `backend/quantization/quantizer.py`
+1. **Input blending.** With lineart and `edge_influence > 0`, pixels are blended
+   toward the albedo map (or a median-blurred image when no albedo exists). With
+   `use_auto_albedo`, multiscale Retinex computes a shadow-free albedo first.
+   When an albedo exists, it is also blended at `material_weight` for
+   clustering.
+2. **k selection.** An explicit `num_colors` is clamped to at least 2. Auto mode
+   uses a deterministic sample and `kneed.KneeLocator` over `k=2..20`;
+   near-monochrome images use `k=3`.
+3. **Clustering.** LAB K-means with `k-means++`, deterministic 50k-pixel
+   subsampling, chroma-weighted samples, and optional foreground weighting by
+   depth.
+4. **Budget split.** When a segmentation mask exists and `k >= 4`, segments
+   larger than 0.5% of the image share the color budget by area × priority
+   (background 1.0, foreground `subject_priority`). At most `k` segments are
+   kept and each receives at least 2 colors; each segment is clustered
+   independently, then the full image is reassigned to the merged centers.
+5. **Assignment and merge.** Pixels are assigned through a unique-LAB lookup
+   table using CIEDE2000 (or squared LAB distance when disabled). Close palette
+   pairs are merged iteratively while the minimum pair is below
+   `ciede2000_merge_thresh`.
 
-The quantizer reduces the image to `num_colors` (or auto-detected count) using
-K-means clustering in LAB color space.
+Stage 3 returns a `ColorPalette`, a quantized BGR image, and a 1-based color-id
+matrix cached on the quantizer for Stage 4.
 
-Key behaviours:
-- **Auto-albedo**: When `use_auto_albedo=True`, `multiscale_retinex()` estimates
-  a shadow-free albedo before quantization. The albedo is stored in
-  `PerceptionInputs` and blended with the original image at `material_weight`
-  ratio during clustering.
-- **Content-aware budget split**: When a `segmentation_mask` is present, the
-  color budget is split between foreground and background proportionally using
-  `subject_priority`. Each region gets an independent K-means run.
-- **Pairwise CIEDE2000 palette merge**: After initial clustering, visually
-  similar colors (below `ciede2000_merge_thresh` ΔE) are merged iteratively
-  using a pairwise distance matrix. This consolidates near-identical paint pots.
-- **Lineart-influenced clustering**: The `edge_influence` weight biases cluster
-  centroids away from lineart boundaries, improving color coherence at edges.
+### Stage 4 — Region segmentation
 
-Output: a `ColorPalette`, a quantized BGR image with pixel values snapped to
-palette colors, and a precomputed `color_id_matrix` passed directly into Stage 4
-to avoid redundant CIEDE2000 recomputation.
+- **Smoothing.** A majority vote over the color-label matrix, accelerated by a
+  precomputed 1-channel guided filter (grayscale guide) or 2-channel guided
+  filter (image + depth). Lineart/depth/normal barriers attenuate the vote and
+  preserve original labels at strong edges. With a segmentation mask (≤128
+  classes), each class is smoothed in isolation.
+- **Thin cleanup.** Horizontal and vertical scanline passes merge ribbons
+  narrower than `min_region_width`, unless a strong barrier vetoes the merge.
+- **Small-region merge.** Components below `min_region_size` (or the
+  resolution-scaled default `max(10, H×W/50000)`) are folded into the neighbor
+  with the lowest edge cost, including segmentation mismatch and depth
+  difference.
+- **Depth split.** Without a segmentation mask and with
+  `depth_strength >= 0.3`, same-color regions are split across strong depth
+  silhouettes; barrier pixels are assigned to the depth-closest component.
+- **Polygons.** 4-connected components become region ids. Bounding-box-cropped
+  `cv2.findContours(RETR_CCOMP)` preserves holes, invalid polygons are repaired
+  with `buffer(0)`, and disjoint outer contours become separate regions.
+- **Borders.** Adjacency uses vectorized pixel shifts. Shared borders are traced
+  through a 4-connected pixel-corner crack graph in doubled coordinates, then
+  clamped to image bounds. Disconnected cracks become separate `LineString`s, so
+  a pair of regions that touch in two places never gets a spurious line across
+  the image.
 
-### Stage 4 — Region Segmentation
-
-This stage converts the quantized raster into discrete geometry.
-
-**Module:** `backend/segmentation/segmenter.py`
-
-Contiguous same-color blobs are identified via `cv2.connectedComponentsWithStats`
-and converted to hole-preserving Shapely `Polygon` objects using bounding-box-cropped
-`cv2.findContours`. A vectorized majority-vote kernel (`smoothing_kernel_size ×
-smoothing_kernel_size`) replaces each pixel's color with the most common color in
-its neighbourhood.
-
-In both cases, `lineart_map` and `lineart_strength` are passed to the segmenter.
-The lineart edge weights act as a hard barrier in the smoothing kernel,
-preventing color bleeding across strong edges.
-
-After segmentation, a 4-connected pixel-corner crack pass builds the `shared_borders`
-dict and `adjacency_graph` using vectorized NumPy scanning.
-
-Output: `RegionData` with all polygons, color assignments, shared borders, and
-the adjacency graph.
+Output is `RegionData`.
 
 ### Stage 5 — Vectorization
 
-This stage traces and simplifies region contours.
+Contours are simplified with Visvalingam-Whyatt in `O(N log N)` time. The area
+tolerance is `max(0.1, simplification² × total_area / 500000)`, making the
+result resolution-independent. Vertices near structural barriers receive
+higher importance (`1 + 3 × barrier_weight`), so silhouettes survive
+simplification. Optional Catmull-Rom smoothing emits cubic Bézier segments.
+Holes are simplified too; invalid results fall back to the original polygon.
 
-**Module:** `backend/vectorization/vectorizer.py`
+Shared borders are simplified with a barrier-adaptive tolerance
+(`simplification × (1.35 − 0.85 × edge_score)`). Regions, colors, and borders
+are then renumbered to consecutive ids starting at 1.
 
-Each region's pixel mask is traced into an ordered contour using OpenCV, then
-simplified with the Ramer–Douglas–Peucker algorithm at `simplification`
-tolerance. When `use_bezier_smooth=True`, the simplified polyline is converted
-to cubic Bézier curves for a smoother, hand-drawn aesthetic.
+### Stage 6 — Finalization
 
-After contouring, a speckle removal pass merges regions whose bounding box
-falls below `speckle_threshold` pixels into the most color-adjacent neighbour.
-Regions are then renumbered to consecutive IDs (1, 2, 3, …) in the pipeline
-orchestrator.
+- **Palette.** Unused colors are pruned and remaining entries are sorted:
+  achromatics (chroma < 10) light-to-dark first, then chromatics by 15° LAB hue
+  buckets, light-to-dark within each bucket. Region color indices are remapped,
+  so label numbers and palette-chart rows always agree.
+- **Labels.** `polylabel` finds the pole of inaccessibility (with a 100 ms
+  timeout and centroid fallback); `centroid` is the faster alternative. Regions
+  under 120 px² use the tiny-font fallback, and regions under 80 px² are
+  skipped. Label positions avoid a dilated structural-edge exclusion mask,
+  image-edge margins, and already-placed labels; colliding labels are skipped.
+- **SVG.** The viewBox is the tight region bounds plus 2 px padding. Paths are
+  grouped by color and use `fill-rule="evenodd"` so holes are preserved.
+  Colored mode draws fill and stroke in the same color so anti-aliasing cannot
+  show gaps, and chooses black/white label text by luminance. Print mode uses
+  white fills and black boundaries; when shared borders are enabled it also
+  emits deduplicated shared borders and an outer frame. A palette comment is
+  embedded, coordinates use one decimal place, and
+  labels print `color_index + 1` so every island of one paint pot shares a
+  number.
+- **Result.** Returns `SVGResult` with the SVG, palette, regions, labels,
+  quantized raster, timing, and counts.
 
-Output: `cleaned_regions` dict and an updated `region_colors` mapping.
+## Rendering and output modes
 
-### Stage 6 — Label placement, palette finalization, and SVG generation
+`PBNRenderer` is a separate adapter that redraws `SVGResult` regions to BGR at
+the original image resolution. Raster and vector outputs evolve independently.
 
-This final stage prunes unused palette entries, sorts remaining colors perceptually
-(achromatics light-to-dark, then chromatics by LAB hue angle and lightness),
-determines label positions, and assembles the vector document. `PaintByNumberNode`
-also renders a 4th `PALETTE_CHART` output via `backend/palette_chart.py`.
+| Mode | Raster output | SVG output |
+|---|---|---|
+| `colored` | Filled regions, visible labels, and shared borders drawn in region color when enabled to seal raster gaps. | Colored fills + labels; strokes match fills. |
+| `outline` | White background, black outlines, labels. | Print-style white fills + black boundaries. |
+| `quantized` | Raw quantized raster; no renderer. | Still generated from the vector result. |
+| `print_svg` | White background, black deduplicated shared borders + frame when shared borders are enabled, labels. | Primary print artifact: white fills, black boundaries, shared borders when enabled. |
 
-**Modules:** `backend/labeling/label_placer.py`,
-`backend/svg_generation/svg_generator.py`
+`COLORED_PREVIEW` always uses `colored` with `draw_labels=False`.
+`PALETTE_CHART` is a fixed-width 512 px chart with one row per paint pot: number,
+swatch, hex, and RGB values.
 
-**Label placement** (`LabelPlacer`): Determines where to print each region's
-number. Two modes:
-- `polylabel`: Uses the Polylabel algorithm (pole of inaccessibility) to find
-  the largest inscribed circle centre — optimal for concave or irregular shapes.
-- `centroid`: Uses the Shapely centroid — faster but may fall outside the polygon
-  for concave regions.
+## ComfyUI integration
 
-Font size scales with region area. Regions below a minimum size are added to
-`skipped_regions` and omitted from SVG labels.
+`PaintByNumberNode` is an `io.ComfyNode`:
 
-**SVG generation** (`SVGGenerator`): Assembles the final SVG document. When
-`use_shared_borders=True`, adjacent region boundaries are rendered as a single
-shared `<path>` element rather than two overlapping strokes. This eliminates
-white-gap artefacts between regions at any zoom level. Both a coloured preview
-mode and a print-ready monochrome mode (`print_svg`) are supported.
+- `define_schema()` declares inputs, outputs, tooltips, defaults, ranges, and
+  advanced flags.
+- `execute()` builds `ProcessingParameters`, applies the preset, then processes
+  each batch frame with shared `ImageProcessor` and `PBNRenderer` instances.
+  If a perception tensor has fewer frames than the image batch, the last frame
+  is reused. Palette charts are padded to the tallest chart before stacking.
+  `SVG` and `COLOR_COUNT` outputs come from the first frame; the `pbn_svg` UI
+  payload contains every frame.
+- Tensor decoding normalizes lineart and depth to `[0, 1]` (with optional
+  inversion), clips normals to `[0, 1]` RGB, and packs segmentation as
+  grayscale class ids or 24-bit RGB (`r×65536 + g×256 + b`).
+- SVGs are written to ComfyUI's temp directory with SHA-256 content-addressed
+  names (first 16 hex chars), exclusive-create semantics, and a thread pool.
+- `js/pbn_preview.js` registers a DOM widget that renders the SVG as a live,
+  zoomable image and keeps the preset widgets synchronized in both directions.
 
----
+## Repository layout
 
-## 5. Perception Stack
+```
+pbn_node/
+├── __init__.py                  # V3 extension entry point
+├── pbn_node.py                  # Node schema, decoding, presets, batch loop
+├── pbn_pipeline.py              # Six-stage orchestrator (ImageProcessor)
+├── pbn_renderer.py              # Raster adapter over SVGResult
+├── backend/
+│   ├── models.py                # All shared dataclasses
+│   ├── palette_chart.py         # Printable swatch chart
+│   ├── preprocessing/           # Bilateral, depth silhouettes, Retinex
+│   ├── quantization/            # LAB K-means, budget split, palette merge
+│   ├── segmentation/            # Guided smoothing, regions, shared borders
+│   ├── vectorization/           # Visvalingam-Whyatt, Bézier smoothing
+│   ├── labeling/                # Polylabel/centroid placement
+│   ├── svg_generation/          # SVG path assembly
+│   └── utils/                   # LAB helpers, guided filters
+├── js/pbn_preview.js            # Inline SVG preview + preset sync
+├── example_inputs/              # Sample images and edge maps
+└── tests/
+    ├── conftest.py              # Fixtures and ComfyUI mocks
+    ├── mock_comfyui.py          # Module stubs for standalone runs
+    ├── run_tests.py             # Required test runner
+    ├── unit/                    # Module-level tests
+    ├── integration/             # Pipeline and node tests
+    └── quality/                 # Metrics, thresholds, reports, sweeps
+```
 
-The perception stack is the system of optional prior inputs that guide the
-pipeline toward semantically better results. Each prior operates at a different
-stage with a different mechanism:
+## Testing
 
-| Prior | Input field | Stage | Mechanism | Key constraint |
-|---|---|---|---|---|
-| **Segmentation mask** | `segmentation` | Stage 3 | Splits color budget per region; builds priority map | Grayscale class map or RGB-packed |
-| **Lineart / edge map** | `lineart` | Stage 3 + 4 | Biases quantizer centroids; acts as barrier in smoothing kernel | Any single-channel edge map |
-| **Albedo** | Internal / auto | Stage 3 | Blends shadow-free color estimate into quantizer input | Auto-computed via Retinex when `use_auto_albedo=True` |
+Always run through the wrapper so ComfyUI mocks load before imports:
 
-These inputs are decoded from ComfyUI tensors in `pbn_node.py` and bundled
-into a `PerceptionInputs` instance. If none are provided, `perception=None`
-is passed to the pipeline and all perception-dependent branches are skipped.
+```bash
+# Fast unit + integration tests (default)
+../../venv/bin/python tests/run_tests.py
 
----
+# Everything, including quality benchmarks
+../../venv/bin/python tests/run_tests.py --all
 
-## ComfyUI integration layer
+# Quality suite only
+../../venv/bin/python tests/run_tests.py --quality
 
+# One suite, verbose
+../../venv/bin/python tests/run_tests.py unit/ -v
+```
 
-**File:** `pbn_node.py`
+The `../../venv` path assumes the repo sits in `ComfyUI/custom_nodes/`.
+`tests/conftest.py` installs `folder_paths`, `comfy`, and `comfy_api` mocks
+before collection, inserts the parent directory on `sys.path` so tests import
+`pbn_node.backend...`, and provides an RGB image and tensor fixture.
+`tests/pytest.ini` overrides ComfyUI's parent pytest config and declares the
+`unit`, `integration`, and `quality` markers.
 
-`PaintByNumberNode` is a `io.ComfyNode` subclass using the **ComfyUI V3 API**.
-It has two class methods:
+### Quality suite
 
-- `define_schema()`: Declares all inputs, outputs, and their metadata
-  (tooltips, defaults, ranges, `advanced=True` flags). This is the contract
-  between ComfyUI and the node.
-- `execute()`: Entry point called by ComfyUI per execution. Performs four
-  responsibilities:
-  1. **Preset resolution** (`_resolve_presets`): Applies preset overrides
-     from the `PRESETS` dict, then layer user-set parameters on top.
-  2. **Tensor decoding** (`_prepare_perception_inputs`, `_decode_*` statics):
-     Converts ComfyUI float32 `[B, H, W, C]` tensors to NumPy arrays at the
-     correct type and range for each perception input.
-  3. **Batch loop**: Processes each image in the batch independently, sharing
-     a single `ImageProcessor` instance.
-  4. **SVG persistence** (`_save_svg_batch`): Writes SVGs to ComfyUI's temp
-     directory using content-addressed MD5 filenames (idempotent writes).
+`tests/quality/metrics.py` computes:
 
-The `js/` directory contains a ComfyUI frontend extension that registers a
-custom widget to render the SVG string as a live, zoomable vector preview
-directly in the node body.
-
----
-
-## Rendering layer
-
-
-**File:** `pbn_renderer.py`
-
-`PBNRenderer` is a thin raster-output adapter that sits outside the pipeline.
-It takes the `SVGResult`'s cleaned regions and re-draws them to a BGR NumPy
-array at the original image resolution. It supports four output modes:
-
-| Mode | Description |
+| Metric | Meaning |
 |---|---|
-| `colored` | Filled regions with their palette color + number labels |
-| `outline` | White background with black region outlines + labels (print-ready) |
-| `quantized` | The raw quantized raster before vectorization (pipeline passthrough) |
-| `print_svg` | Not rasterized — SVG is the primary output for this mode |
+| Speck ratio | Regions below an adaptive area threshold (`0.016 / requested_colors × pixels`). |
+| Color efficiency | Actual / requested colors. |
+| Label coverage | Labeled / total regions. |
+| Fill coverage | Area covered by raw polygons; catches topological drift. |
+| Render coverage | Area covered after 2 px shared borders; catches visible gaps. |
+| Renderer delta | `render_coverage − fill_coverage`; guard is < 5 percentage points. |
+| Edge violation ratio | Strong lineart edges missing near output boundaries. |
+| Largest region ratio | Largest region area / image area. |
 
-The renderer is intentionally separate from `SVGGenerator` so that raster and
-vector outputs can evolve independently. `render()` also accepts `draw_labels=False`
-to produce the unnumbered `COLORED_PREVIEW` output alongside any `output_mode`.
+Current calibrated guards require fill coverage > 97%, render coverage > 99%,
+label coverage > 85%, and renderer delta < 5 pp, with per-color-count speck
+limits. Tighten the speck limits as small-region merging improves.
 
----
+The `simplification` parameter has a non-linear failure point: `0.5` is nearly
+lossless, `1.0` is the recommended edge of the cliff, `1.5` destroys shared
+vertices and the renderer must seal ~10 pp, and `2.0` exceeds 14 pp and is unsafe
+for print registration.
 
-## Testing infrastructure
+### Visual review
 
+```bash
+# Side-by-side HTML report with metrics
+../../venv/bin/python tests/quality/render_report.py
 
-**Directory:** `tests/`
+# Add LLM vision critique (OpenAI-compatible endpoint)
+../../venv/bin/python tests/quality/render_report.py --llm-review --api-key YOUR_KEY
 
-The test suite uses `pytest` with a custom runner (`run_tests.py`) that patches
-ComfyUI's module system before importing anything from the node, allowing tests
-to run without a live ComfyUI installation.
-
-`conftest.py` provides shared fixtures including:
-- A synthetic 64×64 BGR test image
-- Pre-built `ProcessingParameters` and `PerceptionInputs` instances
-- ComfyUI API mocks (`folder_paths`, `torch`, `comfy_api`)
-
-Tests are split into two layers:
-
-- **Unit tests** (`tests/unit/`): Test individual modules in isolation —
-  quantizer, segmenter, vectorizer, label placer, SVG generator, and all
-  preprocessing utilities.
-- **Integration tests** (`tests/integration/`): Run `ImageProcessor.process_array()`
-  end-to-end on synthetic images and assert on `SVGResult` properties (region
-  count, color count, SVG validity).
-
----
-
-## Dependency map
-
-
-```
-pbn_node.py
-  └── pbn_pipeline.py (ImageProcessor)
-        ├── backend/models.py
-        ├── backend/preprocessing/preprocessor.py
-        │     └── cv2
-        ├── backend/preprocessing/retinex.py
-        │     └── numpy, cv2
-        ├── backend/quantization/quantizer.py
-        │     └── numpy, sklearn (KMeans), skimage (deltaE_ciede2000)
-        ├── backend/segmentation/segmenter.py
-        │     └── numpy, cv2, scipy, shapely, networkx
-        ├── backend/vectorization/vectorizer.py
-        │     └── numpy, cv2, shapely
-        ├── backend/labeling/label_placer.py
-        │     └── shapely, polylabel
-        └── backend/svg_generation/svg_generator.py
-              └── shapely
-
-pbn_renderer.py
-  └── backend/models.py, numpy, cv2
-
-pbn_node.py (external deps)
-  └── torch, comfy_api (ComfyUI V3), folder_paths
+# Parameter sweep grid
+../../venv/bin/python tests/quality/quick_iteration.py --sweep --tag grid_v1
 ```
 
-Core scientific stack: `numpy`, `opencv-python`, `scikit-image`, `scikit-learn`,
-`scipy`, `shapely`, `networkx`.
+Reports land in `tests/quality/output/`. LLM reviews are cached in
+`tests/quality/.llm_cache.json` by image hash. The quality suite skips when
+`example_inputs/boat.webp` is missing.
+
+## Development
+
+```bash
+uvx ruff check .
+uvx ruff format .
+uvx mypy .
+pip install pre-commit && pre-commit install
+```
+
+Dependencies: `numpy`, `opencv-python`, `scikit-image`, `scikit-learn`, `kneed`,
+`shapely`, `networkx`, `scipy` (transitive), and `pytest`.
+
+Design rules:
+
+- Stages are one-way. Cross-stage data belongs in `backend/models.py`.
+- Keep thresholds resolution- or color-count-scaled; do not hardcode pixel
+  constants that only work at one image size.
+- Region identity and color identity are separate. Labels are
+  `color_index + 1`, so islands of one color share a number.
+- Raster and SVG are independent adapters over `SVGResult`.
+- Per-execution state only. `ImageProcessor` is reused within a batch, but no
+  tensor cache survives the call.
+- Presets are duplicated in Python and JavaScript; change both together.
+
+## Roadmap
+
+Open items:
+
+- **`numbers_density`** — place multiple labels in large regions by tiling
+  polylabel calls on eroded sub-regions. Requires extending `LabelData`.
+- **Label repositioning** — the current collision pass skips overlapping
+  labels; nudge them along the region skeleton instead.
+- **Interactive palette controls** — V3 frontend widgets to merge or split
+  colors before generation.
+- **Tighter quality guards** — converge speck-ratio limits toward 0.30 as
+  small-region aggregation improves.
+- **Research** — SAM 3.1 / DA3 / Sapiens2 masks for semantic priority, and
+  learned edge detectors (DexiNed, HED) for cleaner contours.
+
+Retired after evaluation: SLIC superpixels, Mediapipe content-aware protection,
+normal-map-guided SLIC, and Sapiens body-part priority. They did not improve
+output enough to justify their cost and should not be reintroduced without new
+evidence.

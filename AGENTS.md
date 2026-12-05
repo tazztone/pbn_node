@@ -13,4 +13,4 @@
 - **Imports**: In tests, use package-level: `from pbn_node.backend...`.
 
 ## Done criteria
-- **Docs updated**: README.md, ROADMAP.md, and TESTING.md reflect the changes (if needed).
+- **Docs updated**: ARCHITECTURE.md reflects the changes (if needed). README.md is only a short pointer.
