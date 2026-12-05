@@ -20,6 +20,9 @@ line-length = 120
 select = ["F", "E", "W", "I", "N", "UP", "B", "A", "C4"]
 ignore = []
 
+[tool.ruff.lint.isort]
+known-first-party = ["pbn_node"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"

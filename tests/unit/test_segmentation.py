@@ -3,6 +3,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 import pytest
+
 from pbn_node.backend.segmentation.segmenter import RegionSegmenter
 
 
@@ -98,6 +99,7 @@ def test_segment_pipeline(quantized_mock):
     assert len(region_data.regions) > 0
     assert len(region_data.shared_borders) > 0
     assert region_data.adjacency_graph.number_of_nodes() > 0
+
 
 @pytest.mark.unit
 @patch("pbn_node.backend.segmentation.segmenter.Polygon")

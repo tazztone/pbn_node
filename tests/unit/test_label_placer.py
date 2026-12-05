@@ -284,3 +284,17 @@ class TestLabelPlacer:
         ld_off = placer_off.place_labels({1: wide}, width=400, height=100)
         assert 1 in ld_off.positions
         assert ld_off.extra_labels == {}
+
+    def test_extra_labels_error_does_not_skip_primary_label(self, monkeypatch):
+        """An exception during secondary-label placement must not mark the primary region as skipped."""
+        wide = Polygon([(0, 0), (400, 0), (400, 100), (0, 100)])
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=1.0)
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("secondary label failure")
+
+        monkeypatch.setattr(placer, "_place_extra_labels", boom)
+        ld = placer.place_labels({1: wide}, width=400, height=100)
+        assert 1 in ld.positions
+        assert 1 not in ld.skipped_regions
+        assert ld.extra_labels == {}

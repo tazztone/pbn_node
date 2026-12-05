@@ -521,18 +521,21 @@ class LabelPlacer:
 
                 # Place secondary labels inside genuinely large/winding regions
                 if self.numbers_density > 0.0 and not is_too_small:
-                    img_area = float(width * height) if (width is not None and height is not None) else 0.0
-                    min_extra_area = max(4000.0, (img_area * 0.015) / self.numbers_density)
-                    if polygon.area >= min_extra_area:
-                        extras = self._place_extra_labels(
-                            polygon,
-                            label_position,
-                            placed_coords,
-                            width=width,
-                            height=height,
-                        )
-                        if extras:
-                            extra_labels[region_id] = extras
+                    try:
+                        img_area = float(width * height) if (width is not None and height is not None) else 0.0
+                        min_extra_area = max(4000.0, (img_area * 0.015) / self.numbers_density)
+                        if polygon.area >= min_extra_area:
+                            extras = self._place_extra_labels(
+                                polygon,
+                                label_position,
+                                placed_coords,
+                                width=width,
+                                height=height,
+                            )
+                            if extras:
+                                extra_labels[region_id] = extras
+                    except Exception:
+                        pass
 
             except Exception:
                 # Skip this region if placement fails

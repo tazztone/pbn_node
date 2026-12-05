@@ -5,6 +5,7 @@ class MockColorPalette:
     def __init__(self, hex_colors):
         self.hex_colors = hex_colors
 
+
 class MockGeneratorKeys:
     def group_paths_by_color(self, regions, colors, region_colors=None):
         grouped: dict[str, list[int]] = {}
@@ -18,6 +19,7 @@ class MockGeneratorKeys:
                 grouped[color_hex] = []
             grouped[color_hex].append(region_id)
         return grouped
+
 
 class MockGeneratorNoKeys:
     def group_paths_by_color(self, regions, colors, region_colors=None):
@@ -33,6 +35,7 @@ class MockGeneratorNoKeys:
             grouped[color_hex].append(region_id)
         return grouped
 
+
 regions = dict.fromkeys(range(100000))
 colors = MockColorPalette(hex_colors=["#000000", "#FFFFFF", "#FF0000"])
 region_colors = {i: i % 3 for i in range(100000)}
@@ -40,11 +43,14 @@ region_colors = {i: i % 3 for i in range(100000)}
 gen_keys = MockGeneratorKeys()
 gen_no_keys = MockGeneratorNoKeys()
 
+
 def bench_keys():
     gen_keys.group_paths_by_color(regions, colors, region_colors)
 
+
 def bench_no_keys():
     gen_no_keys.group_paths_by_color(regions, colors, region_colors)
+
 
 # Warmup
 bench_keys()

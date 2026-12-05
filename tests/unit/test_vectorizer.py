@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from shapely.geometry import Polygon
+
 from pbn_node.backend.models import RegionData
 from pbn_node.backend.vectorization.vectorizer import Vectorizer
-from shapely.geometry import Polygon
 
 
 @pytest.mark.unit

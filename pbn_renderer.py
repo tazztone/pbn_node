@@ -118,21 +118,21 @@ class PBNRenderer:
                 color = (255, 255, 255)  # White
 
             # Convert polygon exterior to contour
-            points = np.array(polygon.exterior.coords, dtype=np.int32)
+            points = self._coords_to_int(polygon.exterior.coords)
             cv2.fillPoly(canvas, [points], color)
 
             # 2. Draw outlines or shared borders
             if mode == "outline" or (mode == "print_svg" and not use_print_shared):
                 cv2.polylines(canvas, [points], True, line_bgr, line_thickness)
                 for interior in polygon.interiors:
-                    hole_pts = np.array(interior.coords, dtype=np.int32)
+                    hole_pts = self._coords_to_int(interior.coords)
                     cv2.polylines(canvas, [hole_pts], True, line_bgr, line_thickness)
             elif is_colored:
                 cv2.polylines(canvas, [points], True, color, 1)
                 if use_shared_borders and shared_borders and region_id in shared_borders:
                     # Draw shared borders with the region color to fill raster gaps
                     for border in shared_borders[region_id]:
-                        border_pts = np.array(border.coords, dtype=np.int32)
+                        border_pts = self._coords_to_int(border.coords)
                         cv2.polylines(canvas, [border_pts], False, color, 2)
 
         # 2b. Draw deduplicated shared borders + outer frame as black lines in print_svg mode
@@ -145,7 +145,7 @@ class PBNRenderer:
                     canonical = coords if coords <= rev else rev
                     if canonical not in drawn_borders:
                         drawn_borders.add(canonical)
-                        border_pts = np.array(border.coords, dtype=np.int32)
+                        border_pts = self._coords_to_int(border.coords)
                         cv2.polylines(canvas, [border_pts], False, line_bgr, line_thickness)
             h, w = canvas.shape[:2]
             cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), line_bgr, line_thickness)
@@ -161,7 +161,7 @@ class PBNRenderer:
     ) -> None:
         """Draw text labels centered on their target positions."""
         for region_id, point, font_size in labels.iter_all_labels():
-            x, y = int(point.x), int(point.y)
+            x, y = round(point.x), round(point.y)
 
             # fontScale is roughly font_size / 24.0
             font_scale = font_size / 24.0
@@ -198,6 +198,11 @@ class PBNRenderer:
                 1,
                 cv2.LINE_AA,
             )
+
+    @staticmethod
+    def _coords_to_int(coords) -> np.ndarray:
+        """Round floating-point geometry coordinates to nearest integer pixels."""
+        return np.rint(np.asarray(coords, dtype=np.float64)).astype(np.int32)
 
     @staticmethod
     def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:

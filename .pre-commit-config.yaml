@@ -19,7 +19,6 @@ repos:
     hooks:
       - id: mypy
         additional_dependencies:
-          - numpy
           - types-setuptools
           - types-requests
         args: [--ignore-missing-imports]

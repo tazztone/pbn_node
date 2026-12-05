@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
 from pbn_node.backend.models import SVGResult
 
 LINEART_EDGE_THRESHOLD = 0.5
@@ -77,7 +78,7 @@ def analyze(
     # This reflects the quality of vectorization and topological drift
     fill_mask = np.zeros((h, w), dtype=np.uint8)
     for _rid, poly in regions.items():
-        pts = np.array(poly.exterior.coords, dtype=np.int32)
+        pts = np.rint(np.asarray(poly.exterior.coords, dtype=np.float64)).astype(np.int32)
         cv2.fillPoly(fill_mask, [pts], 255)
 
     fill_coverage = np.count_nonzero(fill_mask) / total_pixels
@@ -89,7 +90,7 @@ def analyze(
     if result.shared_borders:
         for _rid, borders in result.shared_borders.items():
             for border in borders:
-                border_pts = np.array(border.coords, dtype=np.int32)
+                border_pts = np.rint(np.asarray(border.coords, dtype=np.float64)).astype(np.int32)
                 cv2.polylines(render_mask, [border_pts], isClosed=False, color=255, thickness=2)
 
     render_coverage = np.count_nonzero(render_mask) / total_pixels

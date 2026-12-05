@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import pytest
+
 from pbn_node.backend.preprocessing.retinex import multiscale_retinex
 
 
@@ -59,6 +60,7 @@ def test_retinex_chrominance_stability():
 
     assert shift_a < 10
     assert shift_b < 10
+
 
 @pytest.mark.unit
 def test_multiscale_retinex_basic():

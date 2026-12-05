@@ -94,9 +94,7 @@ class GuidedFilterGuide:
         a2 = self._inv12 * c1 + self._inv22 * c2
         b = mp - a1 * self.m1 - a2 * self.m2
         return (
-            _box_mean(a1, self.ksize) * self.i1
-            + _box_mean(a2, self.ksize) * self.i2
-            + _box_mean(b, self.ksize)
+            _box_mean(a1, self.ksize) * self.i1 + _box_mean(a2, self.ksize) * self.i2 + _box_mean(b, self.ksize)
         ).astype(np.float32, copy=False)
 
 

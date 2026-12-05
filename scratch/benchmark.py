@@ -1,6 +1,7 @@
 import time
 
 import numpy as np
+
 from pbn_node.backend.segmentation.segmenter import RegionSegmenter
 
 

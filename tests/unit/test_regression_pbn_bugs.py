@@ -1,4 +1,5 @@
 import numpy as np
+
 from pbn_node.backend.models import PerceptionInputs
 from pbn_node.backend.quantization.quantizer import ColorQuantizer
 
@@ -121,8 +122,9 @@ def test_concentric_squares_preserve_holes_and_corners():
 
 def test_renumber_regions_remaps_shared_borders():
     """Regression test: _renumber_regions must remap shared_borders keys alongside regions."""
-    from pbn_node.pbn_pipeline import ImageProcessor
     from shapely.geometry import LineString, Polygon
+
+    from pbn_node.pbn_pipeline import ImageProcessor
 
     proc = ImageProcessor()
     regions = {
@@ -200,8 +202,9 @@ def test_quantize_with_budget_handles_mismatched_albedo_and_many_segments():
 
 def test_label_placer_never_clamps_label_outside_edge_strip_polygon():
     """Regression test: edge-margin clamping must never move a label outside its own polygon."""
-    from pbn_node.backend.labeling.label_placer import LabelPlacer
     from shapely.geometry import Polygon
+
+    from pbn_node.backend.labeling.label_placer import LabelPlacer
 
     # Thin strip along top edge y in [0, 10], width 100 (area 1000 >= 120)
     strip = Polygon([(0, 0), (100, 0), (100, 10), (0, 10)])
@@ -275,6 +278,7 @@ def test_boat_print_svg_size_compact_with_pixel_cracks():
     from pathlib import Path
 
     import cv2
+
     from pbn_node.backend.models import ProcessingParameters
     from pbn_node.pbn_pipeline import ImageProcessor
 
@@ -298,6 +302,7 @@ def test_unique_lab_ciede2000_exact_match_and_auto_k_no_warnings():
 
     import cv2
     import skimage.color
+
     from pbn_node.backend.utils.color import cv_to_std_lab
 
     rng = np.random.default_rng(123)
@@ -333,6 +338,7 @@ def test_segment_color_id_matrix_passthrough_skips_ciede2000():
     from unittest.mock import patch
 
     import cv2
+
     from pbn_node.backend.segmentation.segmenter import RegionSegmenter
 
     img = np.zeros((64, 64, 3), dtype=np.uint8)

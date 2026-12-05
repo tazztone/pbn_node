@@ -91,12 +91,14 @@ Non-custom presets overwrite the preset-controlled widgets; `custom` leaves
 manual values untouched. The JavaScript preview duplicates this table, so
 update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
 
-| Preset | CIEDE2000 | Palette merge | Thin cleanup | Shared borders | Label mode | Bézier | Auto-albedo |
-|---|---|---|---|---|---|---|---|
-| `fast` | off | on | off | off | centroid | off | off |
-| `balanced` | on | on | on | on | polylabel | off | off |
-| `portrait` | on | on | on | on | polylabel | off | on |
-| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+| Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Auto-preprocess | Auto-saliency | Smooth kernel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `fast` | off | 10.0 | off / 5 | off | centroid | off | off | off | off | 9 |
+| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on | off | 9 |
+| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on | on | 7 |
+| `flat_art` | on | 6.5 | on / 3 | on | polylabel | on | off | on | on | 5 |
+| `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on | off | 11 |
+| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
 
 ### Outputs
 
@@ -235,16 +237,21 @@ Output is `RegionData`.
 
 ### Stage 5 — Vectorization
 
-Contours are simplified with Visvalingam-Whyatt in `O(N log N)` time. The area
-tolerance is `max(0.1, simplification² × total_area / 500000)`, making the
-result resolution-independent. Vertices near structural barriers receive
-higher importance (`1 + 3 × barrier_weight`), so silhouettes survive
-simplification. Optional Catmull-Rom smoothing emits cubic Bézier segments.
-Holes are simplified too; invalid results fall back to the original polygon.
+When both `use_bezier_smooth` and `use_shared_borders` are enabled (default for
+`balanced`, `portrait`, `flat_art`, and `landscape`), `smooth_shared_partition`
+deduplicates and simplifies each internal shared border chain once with
+barrier-adaptive tolerance (`simplification × (1.35 − 0.85 × edge_score)`),
+applies junction-pinned Chaikin corner-cutting so shared endpoints never drift,
+and reconstructs each region polygon (including holes) via
+`shapely.ops.polygonize`.
 
-Shared borders are simplified with a barrier-adaptive tolerance
-(`simplification × (1.35 − 0.85 × edge_score)`). Regions, colors, and borders
-are then renumbered to consecutive ids starting at 1.
+Otherwise, contours are simplified with Visvalingam-Whyatt in `O(N log N)` time
+using a resolution-independent area tolerance
+(`max(0.1, simplification² × total_area / 500000)`), with vertices near
+structural barriers weighted by `1 + 3 × barrier_weight` and optional
+Catmull-Rom cubic Bézier smoothing. Holes are simplified too; invalid results
+fall back to the original polygon. Regions, colors, and borders are then
+renumbered to consecutive ids starting at 1.
 
 ### Stage 6 — Finalization
 
@@ -281,9 +288,9 @@ the original image resolution. Raster and vector outputs evolve independently.
 | Mode | Raster output | SVG output |
 |---|---|---|
 | `colored` | Filled regions, visible labels, and shared borders drawn in region color when enabled to seal raster gaps. | Colored fills + labels; strokes match fills. |
-| `outline` | White background, black outlines, labels. | Print-style white fills + black boundaries. |
+| `outline` | White background, `print_line_color` (default `#888888`) outlines, labels. | Print-style white fills + `print_line_color` boundaries. |
 | `quantized` | Raw quantized raster; no renderer. | Still generated from the vector result. |
-| `print_svg` | White background, black deduplicated shared borders + frame when shared borders are enabled, labels. | Primary print artifact: white fills, black boundaries, shared borders when enabled. |
+| `print_svg` | White background, `print_line_color` deduplicated shared borders + frame when shared borders are enabled, labels. | Primary print artifact: white fills, `print_line_color` boundaries, shared borders when enabled. |
 
 `COLORED_PREVIEW` always uses `colored` with `draw_labels=False`.
 `PALETTE_CHART` is a fixed-width 512 px chart with one row per paint pot: number,
