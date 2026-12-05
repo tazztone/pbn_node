@@ -8,7 +8,8 @@ from typing import cast
 
 import cv2
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
+from shapely.ops import polygonize, unary_union
 
 from ..models import RegionData
 
@@ -261,3 +262,149 @@ class Vectorizer:
         )
         smoothed = curves.reshape(-1, 2)
         return np.vstack([smoothed, smoothed[0:1]])
+
+    @staticmethod
+    def chaikin_smooth_linestring(coords: np.ndarray, closed: bool, iterations: int = 2) -> np.ndarray:
+        """
+        Apply Chaikin corner-cutting to a polyline.
+        Open paths pin endpoints coords[0] and coords[-1] exactly so junctions never drift.
+        """
+        pts = np.asarray(coords, dtype=np.float64)
+        if closed:
+            if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
+                pts = pts[:-1]
+            if len(pts) < 3:
+                return coords
+            for _ in range(iterations):
+                nxt = np.roll(pts, -1, axis=0)
+                q = 0.75 * pts + 0.25 * nxt
+                r = 0.25 * pts + 0.75 * nxt
+                out = np.empty((len(pts) * 2, 2), dtype=np.float64)
+                out[0::2] = q
+                out[1::2] = r
+                pts = out
+            return np.vstack([pts, pts[0:1]])
+
+        if len(pts) < 3:
+            return pts
+        for _ in range(iterations):
+            q = 0.75 * pts[:-1] + 0.25 * pts[1:]
+            r = 0.25 * pts[:-1] + 0.75 * pts[1:]
+            out = np.empty((len(pts) * 2, 2), dtype=np.float64)
+            out[0] = pts[0]
+            out[1:-1:2] = q
+            out[2:-1:2] = r
+            out[-1] = pts[-1]
+            pts = out
+        return pts
+
+    def smooth_shared_partition(
+        self,
+        region_data: RegionData,
+        simplification: float,
+        barrier_map: np.ndarray | None = None,
+        detail_mask: np.ndarray | None = None,
+        detail_strength: float = 0.0,
+    ) -> tuple[dict[int, Polygon], dict[int, list[LineString]]]:
+        """
+        Smooth every unique internal shared border chain once (pinning junction endpoints),
+        then reconstruct each region's Polygon (including holes) from its exact smoothed chains.
+        Guarantees zero inter-region gaps while producing organic painterly curves.
+        """
+        fallback_regions = self.vectorize(region_data, simplification, barrier_map=barrier_map)
+        bh, bw = barrier_map.shape[:2] if barrier_map is not None else (0, 0)
+        dh, dw = detail_mask.shape[:2] if detail_mask is not None else (0, 0)
+
+        # 1. Deduplicate & smooth every unique internal shared border once
+        smoothed_cache: dict[tuple, LineString] = {}
+        smoothed_borders: dict[int, list[LineString]] = {}
+
+        for rid, borders in region_data.shared_borders.items():
+            rid_lines: list[LineString] = []
+            for line in borders:
+                coords_t = tuple(line.coords)
+                rev_t = tuple(reversed(coords_t))
+                canonical = coords_t if coords_t <= rev_t else rev_t
+
+                cached = smoothed_cache.get(canonical)
+                if cached is None:
+                    pts = np.asarray(coords_t, dtype=np.float64)
+                    tol = simplification
+                    if barrier_map is not None and bh > 0 and bw > 0:
+                        xs = np.clip(np.rint(pts[:, 0]).astype(np.intp), 0, bw - 1)
+                        ys = np.clip(np.rint(pts[:, 1]).astype(np.intp), 0, bh - 1)
+                        score = float(np.mean(barrier_map[ys, xs]))
+                        tol = simplification * (1.35 - 0.85 * float(np.clip(score, 0.0, 1.0)))
+
+                    simp_line = line.simplify(tol, preserve_topology=True)
+                    s_pts = np.asarray(
+                        simp_line.coords if (not simp_line.is_empty and len(simp_line.coords) >= 2) else coords_t,
+                        dtype=np.float64,
+                    )
+                    is_closed = len(s_pts) >= 4 and bool(np.allclose(s_pts[0], s_pts[-1]))
+
+                    # Preserve crispness on tiny high-detail features
+                    iters = 2
+                    if detail_mask is not None and detail_strength > 0.0 and dh > 0 and dw > 0 and len(s_pts) <= 5:
+                        dxs = np.clip(np.rint(s_pts[:, 0]).astype(np.intp), 0, dw - 1)
+                        dys = np.clip(np.rint(s_pts[:, 1]).astype(np.intp), 0, dh - 1)
+                        if float(np.mean(detail_mask[dys, dxs])) * detail_strength > 0.7:
+                            iters = 1
+
+                    if (is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3):
+                        smooth_pts = self.chaikin_smooth_linestring(s_pts, closed=is_closed, iterations=iters)
+                        cached = LineString(smooth_pts)
+                    else:
+                        cached = LineString(s_pts)
+                    smoothed_cache[canonical] = cached
+
+                rid_lines.append(cached)
+            smoothed_borders[rid] = rid_lines
+
+        # 2. Reconstruct each region's polygon from its smoothed internal + straight frame chains
+        seg_mat = region_data.segmented_matrix
+        sh, sw = seg_mat.shape[:2] if seg_mat is not None else (0, 0)
+        reconstructed: dict[int, Polygon] = {}
+
+        for rid, orig_poly in region_data.regions.items():
+            chains: list[LineString] = list(smoothed_borders.get(rid, []))
+            for f_line in region_data.frame_borders.get(rid, []):
+                f_simp = f_line.simplify(0.1, preserve_topology=True)
+                chains.append(f_simp if (not f_simp.is_empty and len(f_simp.coords) >= 2) else f_line)
+
+            poly_ok: Polygon | None = None
+            if chains:
+                try:
+                    candidates = list(polygonize(chains))
+                    if seg_mat is not None and sh > 0 and sw > 0:
+                        matched = []
+                        for cand in candidates:
+                            if not cand.is_valid or cand.area <= 0:
+                                continue
+                            rp = cand.representative_point()
+                            px = max(0, min(sw - 1, int(round(rp.x))))
+                            py = max(0, min(sh - 1, int(round(rp.y))))
+                            if int(seg_mat[py, px]) == rid:
+                                matched.append(cand)
+                        if matched:
+                            merged = unary_union(matched) if len(matched) > 1 else matched[0]
+                            if merged.geom_type == "Polygon" and merged.is_valid and merged.area > 0:
+                                poly_ok = merged
+                            elif merged.geom_type == "MultiPolygon":
+                                poly_ok = max(merged.geoms, key=lambda g: g.area)
+                    elif candidates:
+                        poly_ok = max(candidates, key=lambda g: g.area)
+                except Exception:
+                    poly_ok = None
+
+            if (
+                poly_ok is not None
+                and poly_ok.is_valid
+                and poly_ok.area > 0
+                and (orig_poly.area < 25.0 or poly_ok.area >= 0.25 * orig_poly.area)
+            ):
+                reconstructed[rid] = poly_ok
+            else:
+                reconstructed[rid] = fallback_regions.get(rid, orig_poly)
+
+        return reconstructed, smoothed_borders

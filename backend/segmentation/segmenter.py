@@ -815,6 +815,95 @@ class RegionSegmenter:
 
         return shared_borders
 
+    def extract_frame_borders(self, regions: np.ndarray) -> dict[int, list[LineString]]:
+        """
+        Extract outer image-frame border chains (between region r > 0 and outside 0)
+        in the exact same doubled integer corner coordinates and clamping as shared_border_segmentation.
+        """
+        h, w = regions.shape
+        frame_borders: dict[int, list[LineString]] = {}
+        if h == 0 or w == 0:
+            return frame_borders
+
+        max_x = float(max(0, w - 1))
+        max_y = float(max(0, h - 1))
+        region_adj: dict[int, dict[tuple[int, int], list[tuple[int, int]]]] = {}
+
+        def _add_edge(rid: int, u: tuple[int, int], v: tuple[int, int]) -> None:
+            adj = region_adj.setdefault(rid, {})
+            adj.setdefault(u, []).append(v)
+            adj.setdefault(v, []).append(u)
+
+        # Top edge (y=0, iy=-1 clamped to 0.0) & bottom edge (y=h-1, iy=2*h-1 clamped to h-1)
+        for x in range(w):
+            ix = 2 * x
+            r_top = int(regions[0, x])
+            if r_top > 0:
+                _add_edge(r_top, (ix - 1, -1), (ix + 1, -1))
+            r_bot = int(regions[h - 1, x])
+            if r_bot > 0:
+                _add_edge(r_bot, (ix - 1, 2 * h - 1), (ix + 1, 2 * h - 1))
+
+        # Left edge (x=0, ix=-1 clamped to 0.0) & right edge (x=w-1, ix=2*w-1 clamped to w-1)
+        for y in range(h):
+            iy = 2 * y
+            r_left = int(regions[y, 0])
+            if r_left > 0:
+                _add_edge(r_left, (-1, iy - 1), (-1, iy + 1))
+            r_right = int(regions[y, w - 1])
+            if r_right > 0:
+                _add_edge(r_right, (2 * w - 1, iy - 1), (2 * w - 1, iy + 1))
+
+        def _to_clamped(path: list[tuple[int, int]]) -> list[tuple[float, float]]:
+            coords: list[tuple[float, float]] = []
+            for ix, iy in path:
+                pt = (max(0.0, min(max_x, ix * 0.5)), max(0.0, min(max_y, iy * 0.5)))
+                if not coords or coords[-1] != pt:
+                    coords.append(pt)
+            return coords
+
+        for rid, adj in region_adj.items():
+            visited: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+            chains: list[LineString] = []
+
+            def _ekey(a: tuple[int, int], b: tuple[int, int]) -> tuple[tuple[int, int], tuple[int, int]]:
+                return (a, b) if a < b else (b, a)
+
+            def _trace(start: tuple[int, int], nxt: tuple[int, int], _adj=adj, _vis=visited) -> list[tuple[int, int]]:
+                path = [start, nxt]
+                _vis.add(_ekey(start, nxt))
+                curr = nxt
+                while len(_adj[curr]) == 2:
+                    nn = None
+                    for nb in _adj[curr]:
+                        if _ekey(curr, nb) not in _vis:
+                            nn = nb
+                            break
+                    if nn is None:
+                        break
+                    _vis.add(_ekey(curr, nn))
+                    path.append(nn)
+                    curr = nn
+                return path
+
+            for node, nbs in adj.items():
+                if len(nbs) != 2:
+                    for nb in nbs:
+                        if _ekey(node, nb) not in visited:
+                            coords = _to_clamped(_trace(node, nb))
+                            if len(coords) >= 2:
+                                chains.append(LineString(coords))
+            for node, nbs in adj.items():
+                for nb in nbs:
+                    if _ekey(node, nb) not in visited:
+                        coords = _to_clamped(_trace(node, nb))
+                        if len(coords) >= 2:
+                            chains.append(LineString(coords))
+            if chains:
+                frame_borders[rid] = chains
+
+        return frame_borders
+
     def segment(
         self,
         quantized: np.ndarray,
@@ -867,11 +956,13 @@ class RegionSegmenter:
         # Build adjacency graph and shared borders using the final, fully-split matrix
         adjacency_graph = self.build_adjacency_graph(final_matrix)
         shared_borders = self.shared_border_segmentation(final_matrix)
+        frame_borders = self.extract_frame_borders(final_matrix)
 
         return RegionData(
             regions=regions,
             region_colors=region_colors,
             shared_borders=shared_borders,
+            frame_borders=frame_borders,
             adjacency_graph=adjacency_graph,
             segmented_matrix=final_matrix,
         )

@@ -109,7 +109,12 @@ class ImageProcessor:
                 vec_barrier = detail_prot if vec_barrier is None else np.maximum(vec_barrier, detail_prot)
 
             cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(
-                region_data, p, api, barrier_map=vec_barrier
+                region_data,
+                p,
+                api,
+                barrier_map=vec_barrier,
+                detail_mask=detail_mask,
+                detail_strength=detail_strength,
             )
 
             return self._stage_6_finalization(
@@ -280,14 +285,34 @@ class ImageProcessor:
 
         return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 
-    def _stage_5_vectorization(self, region_data, p: ProcessingParameters, api=None, barrier_map=None):
+    def _stage_5_vectorization(
+        self,
+        region_data,
+        p: ProcessingParameters,
+        api=None,
+        barrier_map=None,
+        detail_mask=None,
+        detail_strength: float = 0.0,
+    ):
         logger.info("Stage 5/6: Vectorizing regions")
         self._report_progress(api, 5, 6)
         self.vectorizer.use_bezier_smooth = p.use_bezier_smooth
+        updated_region_colors = dict(region_data.region_colors)
+
+        # Topology-preserving junction-pinned shared-border smoothing
+        if p.use_bezier_smooth and p.use_shared_borders and region_data.shared_borders and region_data.frame_borders:
+            cleaned_regions, simplified_borders = self.vectorizer.smooth_shared_partition(
+                region_data,
+                p.simplification,
+                barrier_map=barrier_map,
+                detail_mask=detail_mask,
+                detail_strength=detail_strength,
+            )
+            return self._renumber_regions(cleaned_regions, updated_region_colors, simplified_borders)
+
         vectorized_regions = self.vectorizer.vectorize(region_data, p.simplification, barrier_map=barrier_map)
 
         cleaned_regions = vectorized_regions
-        updated_region_colors = dict(region_data.region_colors)
 
         # Simplify shared borders to align with simplified polygons (adaptively when barrier_map is present)
         simplified_borders = {}
