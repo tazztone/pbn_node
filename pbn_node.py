@@ -517,6 +517,18 @@ class PaintByNumberNode(io.ComfyNode):
                     "distinct dark tones while keeping final paint colors faithful."
                 ),
             ),
+            io.Float.Input(
+                "colored_outline_opacity",
+                default=0.25,
+                min=0.0,
+                max=1.0,
+                step=0.05,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Opacity of faint region boundaries in colored mode (0 = off). "
+                    "Helps verify adjacent similar colors stay distinct; COLORED_PREVIEW stays clean."
+                ),
+            ),
         ]
 
     @classmethod
@@ -595,6 +607,7 @@ class PaintByNumberNode(io.ComfyNode):
         print_width_cm=0.0,
         chroma_weight=1.25,
         shadow_lift=0.25,
+        colored_outline_opacity=0.25,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -624,6 +637,7 @@ class PaintByNumberNode(io.ComfyNode):
             print_width_cm=print_width_cm,
             chroma_weight=chroma_weight,
             shadow_lift=shadow_lift,
+            colored_outline_opacity=colored_outline_opacity,
         )
 
         # 2. Apply preset overrides via dataclasses.replace
@@ -808,6 +822,7 @@ class PaintByNumberNode(io.ComfyNode):
                 print_stroke_width=proc_params_i.print_stroke_width,
                 source_width=work_w,
                 source_height=work_h,
+                colored_outline_opacity=proc_params_i.colored_outline_opacity,
             )
 
         # Convert back to torch RGB

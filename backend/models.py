@@ -83,6 +83,7 @@ class ProcessingParameters:
     print_width_cm: float = 0.0
     chroma_weight: float = 1.25
     shadow_lift: float = 0.25
+    colored_outline_opacity: float = 0.25
 
     def __post_init__(self):
         # Validate simplification range
@@ -114,6 +115,8 @@ class ProcessingParameters:
             raise ValueError("chroma_weight must be between 0.5 and 3.0")
         if not (0.0 <= self.shadow_lift <= 1.0):
             raise ValueError("shadow_lift must be between 0.0 and 1.0")
+        if not (0.0 <= self.colored_outline_opacity <= 1.0):
+            raise ValueError("colored_outline_opacity must be between 0.0 and 1.0")
 
 
 @dataclass

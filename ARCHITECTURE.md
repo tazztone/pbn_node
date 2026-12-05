@@ -88,6 +88,7 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `print_width_cm` | `0.0` | Optional physical print width in cm (`0` = pixel units); emits exact `mm` SVG `width`/`height` while keeping pixel `viewBox`. |
 | `chroma_weight` | `1.25` | Scales standard CIELAB `a*`/`b*` axes during K-means (`0.5`–`3.0`) so small saturated accents win palette slots over near-duplicate neutrals. |
 | `shadow_lift` | `0.25` | Non-destructive gamma toe-lift (`0.0`–`1.0`) applied only during K-means clustering to separate dark tones while keeping final paint colors faithful. |
+| `colored_outline_opacity` | `0.25` | Opacity of faint 1px shared-border outlines in numbered `colored` mode (`0.0`–`1.0`); `COLORED_PREVIEW` stays clean (`0.0`). |
 
 ### Presets
 

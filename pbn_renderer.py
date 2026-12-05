@@ -30,6 +30,7 @@ class PBNRenderer:
         print_stroke_width: float = 1.0,
         source_width: int | None = None,
         source_height: int | None = None,
+        colored_outline_opacity: float = 0.0,
     ) -> np.ndarray:
         """
         Render PBN to numpy array.
@@ -81,6 +82,7 @@ class PBNRenderer:
             scale_x=scale_x,
             scale_y=scale_y,
             shared_border_thickness=shared_border_thickness,
+            colored_outline_opacity=colored_outline_opacity,
         )
 
         if draw_labels:
@@ -113,6 +115,7 @@ class PBNRenderer:
         scale_x: float = 1.0,
         scale_y: float = 1.0,
         shared_border_thickness: int = 2,
+        colored_outline_opacity: float = 0.0,
     ) -> None:
         """Fill regions and draw borders on the canvas."""
         num_colors = len(palette.hex_colors)
@@ -171,6 +174,34 @@ class PBNRenderer:
                         cv2.polylines(canvas, [border_pts], False, line_bgr, line_thickness)
             h, w = canvas.shape[:2]
             cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), line_bgr, line_thickness)
+
+        # 2c. Optional subtle region outlines in colored mode
+        if is_colored and colored_outline_opacity > 0.0:
+            overlay = canvas.copy()
+            outline_thickness = max(1, int(round(0.5 * (scale_x + scale_y))))
+            if use_shared_borders and shared_borders:
+                alpha = float(colored_outline_opacity)
+                drawn_colored: set[tuple] = set()
+                for borders in shared_borders.values():
+                    for border in borders:
+                        coords = tuple(border.coords)
+                        rev = tuple(reversed(coords))
+                        canonical = coords if coords <= rev else rev
+                        if canonical not in drawn_colored:
+                            drawn_colored.add(canonical)
+                            border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
+                            cv2.polylines(overlay, [border_pts], False, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+            else:
+                alpha = float(colored_outline_opacity) * 0.5
+                for _rid, polygon in sorted_regions:
+                    if polygon.is_empty:
+                        continue
+                    pts = self._coords_to_int(polygon.exterior.coords, scale_x, scale_y)
+                    cv2.polylines(overlay, [pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+                    for interior in polygon.interiors:
+                        hole_pts = self._coords_to_int(interior.coords, scale_x, scale_y)
+                        cv2.polylines(overlay, [hole_pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+            cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
 
     def _draw_labels(
         self,

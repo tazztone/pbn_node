@@ -32,6 +32,7 @@ class SVGGenerator:
         stroke_width: float | None = None,
         coverages: list[float] | None = None,
         print_width_cm: float = 0.0,
+        colored_outline_opacity: float = 0.0,
     ) -> str:
         """
         Generate complete SVG content.
@@ -148,6 +149,38 @@ class SVGGenerator:
                 )
 
             svg_parts.append("  </g>\n")
+
+        # Subtle region outlines in colored mode so similar adjacent tones remain distinct
+        if not print_mode and colored_outline_opacity > 0.0:
+            if use_shared_borders and shared_borders:
+                svg_parts.append(
+                    f'  <g fill="none" stroke="#000000" stroke-opacity="{colored_outline_opacity:.2f}" '
+                    'stroke-width="0.8">\n'
+                )
+                drawn_colored: set[tuple] = set()
+                for region_id, borders in shared_borders.items():
+                    if region_id not in regions:
+                        continue
+                    for border in borders:
+                        coords = tuple(border.coords)
+                        rev = tuple(reversed(coords))
+                        canonical = coords if coords <= rev else rev
+                        if canonical not in drawn_colored:
+                            drawn_colored.add(canonical)
+                            path_data = self._linestring_to_path(border)
+                            if path_data:
+                                svg_parts.append(f'    <path d="{path_data}" />\n')
+                svg_parts.append("  </g>\n")
+            elif regions:
+                half_op = colored_outline_opacity * 0.5
+                svg_parts.append(
+                    f'  <g fill="none" stroke="#000000" stroke-opacity="{half_op:.2f}" stroke-width="0.8">\n'
+                )
+                for polygon in regions.values():
+                    path_data = self._polygon_to_path(polygon)
+                    if path_data:
+                        svg_parts.append(f'    <path d="{path_data}" />\n')
+                svg_parts.append("  </g>\n")
 
         # Precompute text colors for colored mode to avoid redundant calculations per region
         color_idx_to_text_color: dict[int, str] = {}

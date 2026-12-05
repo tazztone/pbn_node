@@ -192,3 +192,38 @@ class TestPBNRenderer:
         # Left half (x < 100) should be red (0, 0, 255); right half should remain black
         assert np.array_equal(canvas[100, 50], [0, 0, 255])
         assert np.array_equal(canvas[100, 150], [0, 0, 0])
+
+    def test_render_colored_outline_opacity_darkens_shared_border(self, renderer):
+        from shapely.geometry import LineString
+
+        palette = ColorPalette(
+            colors=np.array([[255, 255, 255], [255, 255, 255]]),
+            hex_colors=["#FFFFFF", "#FFFFFF"],
+            color_count=2,
+        )
+        regions = {
+            1: Polygon([(0, 0), (15, 0), (15, 30), (0, 30)]),
+            2: Polygon([(15, 0), (30, 0), (30, 30), (15, 30)]),
+        }
+        shared_borders = {
+            1: [LineString([(15, 0), (15, 30)])],
+            2: [LineString([(15, 0), (15, 30)])],
+        }
+        labels = LabelData(positions={}, font_sizes={}, skipped_regions=set())
+
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            30,
+            30,
+            mode="colored",
+            region_colors={1: 0, 2: 1},
+            shared_borders=shared_borders,
+            use_shared_borders=True,
+            draw_labels=False,
+            colored_outline_opacity=0.5,
+        )
+        # Interior stays pure white; shared border at x=15 is darkened by ~50%
+        assert np.array_equal(canvas[15, 5], [255, 255, 255])
+        assert int(canvas[15, 15, 0]) < 160

@@ -206,3 +206,30 @@ class TestSVGGenerator:
         assert 'viewBox="-2.0 -2.0 24.0 14.0"' in svg
         assert 'width="400.0mm"' in svg
         assert f'height="{expected_h_mm:.1f}mm"' in svg
+
+    def test_generate_svg_colored_outline_opacity(self, svg_generator, mock_regions, mock_labels, mock_colors):
+        shared_borders = {1: [LineString([(10, 0), (10, 10)])], 2: [LineString([(10, 0), (10, 10)])]}
+        svg_with = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=mock_labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            shared_borders=shared_borders,
+            use_shared_borders=True,
+            print_mode=False,
+            colored_outline_opacity=0.25,
+        )
+        assert 'stroke="#000000" stroke-opacity="0.25"' in svg_with
+        assert "M 10.0,0.0 L 10.0,10.0" in svg_with
+
+        svg_without = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=mock_labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            shared_borders=shared_borders,
+            use_shared_borders=True,
+            print_mode=False,
+            colored_outline_opacity=0.0,
+        )
+        assert "stroke-opacity=" not in svg_without

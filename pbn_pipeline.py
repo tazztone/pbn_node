@@ -399,6 +399,7 @@ class ImageProcessor:
             stroke_width=p.print_stroke_width,
             coverages=coverages,
             print_width_cm=p.print_width_cm,
+            colored_outline_opacity=p.colored_outline_opacity,
         )
 
         processing_time = time.perf_counter() - start_time

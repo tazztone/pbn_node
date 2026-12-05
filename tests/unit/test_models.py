@@ -180,3 +180,10 @@ def test_processing_parameters_chroma_weight_and_shadow_lift_validation():
         ProcessingParameters(shadow_lift=-0.1)
     with pytest.raises(ValueError, match="shadow_lift"):
         ProcessingParameters(shadow_lift=1.2)
+
+    assert ProcessingParameters().colored_outline_opacity == pytest.approx(0.25)
+    assert ProcessingParameters(colored_outline_opacity=0.0).colored_outline_opacity == 0.0
+    with pytest.raises(ValueError, match="colored_outline_opacity"):
+        ProcessingParameters(colored_outline_opacity=-0.1)
+    with pytest.raises(ValueError, match="colored_outline_opacity"):
+        ProcessingParameters(colored_outline_opacity=1.1)
