@@ -303,3 +303,46 @@ def test_normals_end_to_end_node_execution(sample_image_tensor, tmp_path):
     assert isinstance(svg_out, str) and "<svg" in svg_out
     assert color_count >= 1
     assert chart_out.shape[0] == 1
+
+
+@pytest.mark.unit
+def test_depth_background_smoothed_stronger_than_foreground_in_stage1():
+    """Stage 1 applies stronger bilateral smoothing to far background (depth=0) than near foreground (depth=1)."""
+    from pbn_node.backend.preprocessing.preprocessor import Preprocessor
+
+    img = np.full((64, 80, 3), 180, dtype=np.uint8)
+    # Two identical medium-contrast stripes: left in far background, right in near foreground
+    img[16:48, 16:20] = [130, 130, 130]
+    img[16:48, 60:64] = [130, 130, 130]
+
+    depth = np.zeros((64, 80), dtype=np.float32)
+    depth[:, 40:] = 1.0
+
+    out = Preprocessor().preprocess(img, depth=depth, depth_strength=1.0)
+    err_far = float(np.mean(np.abs(out[16:48, 16:20].astype(np.float32) - 130.0)))
+    err_near = float(np.mean(np.abs(out[16:48, 60:64].astype(np.float32) - 130.0)))
+    assert err_far > err_near
+
+
+@pytest.mark.unit
+def test_depth_background_merges_medium_blob_while_preserving_foreground():
+    """Stage 4 boosts min_region_size on far background (depth=0) while sparing identical near-foreground blob."""
+    mat = np.ones((80, 80), dtype=np.int32)
+    # Two identical 8x8 blobs (area=64 > min_region_size=50, max_r=4.0)
+    mat[36:44, 12:20] = 2  # far background (depth=0 -> boosted threshold ~125 -> merged)
+    mat[36:44, 60:68] = 2  # near foreground (depth=1 -> threshold 50 -> preserved)
+
+    depth = np.zeros((80, 80), dtype=np.float32)
+    depth[:, 40:] = 1.0
+
+    seg = RegionSegmenter(
+        use_ciede2000=False,
+        use_thin_cleanup=True,
+        min_region_width=5,
+        min_region_size=50,
+        depth_map=depth,
+        depth_strength=1.0,
+    )
+    segmented, region_colors = seg._get_regions_pbnify(mat)
+    assert region_colors[int(segmented[40, 16])] == 0
+    assert region_colors[int(segmented[40, 64])] == 1

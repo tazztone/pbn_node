@@ -420,6 +420,18 @@ class RegionSegmenter:
         else:
             smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map, depth_map=self.depth_map)
 
+        # Coarser background smoothing tier for far depth or low-importance background
+        k_bg = min(21, (k_size + 4) | 1)
+        if k_bg > k_size:
+            bg_active: np.ndarray | None = None
+            if self.depth_map is not None and self.depth_strength > 0.0:
+                bg_active = ((1.0 - self.depth_map) * self.depth_strength) >= 0.55
+            elif self.detail_mask is not None and self.detail_strength > 0.0:
+                bg_active = ((1.0 - self.detail_mask) * self.detail_strength) >= 0.65
+            if bg_active is not None and np.any(bg_active):
+                smoothed_bg = self._smooth_plane_block(mat, k_bg, attenuation, self.guide_map, depth_map=self.depth_map)
+                smoothed[bg_active] = smoothed_bg[bg_active]
+
         # Phase 1 refinement: dual-scale smoothing inside detail_mask
         if self.detail_mask is not None and self.detail_strength > 0.0 and k_size > 3:
             k_detail = max(3, (k_size // 2) | 1)
@@ -589,6 +601,9 @@ class RegionSegmenter:
                 imp_u = float(comp_imp[u])
                 if imp_u > 0.0:
                     return max(4, int(round(min_region_size * (1.0 - 0.75 * imp_u))))
+                if has_depth and float(comp_depth[u]) < 0.4:
+                    depth_boost = 1.0 + 1.5 * float(self.depth_strength) * (1.0 - float(comp_depth[u]))
+                    return int(round(min_region_size * depth_boost))
                 return min_region_size
 
             base_min_r = 0.5 * (float(self.min_region_width) + 2.0) if compute_radius else 0.0

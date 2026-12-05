@@ -164,10 +164,11 @@ A bilateral filter (`d=15`, color/space σ `100`) flattens texture while keeping
 structural edges. Optional CLAHE is available through `use_clahe` on
 `ProcessingParameters` but is not a node widget.
 
-When depth is present, a guided filter of the original image (guided by depth)
-replaces the bilateral result in a band around depth discontinuities. The band
-is the dilated depth-edge map blurred and scaled by `depth_strength`, so
-foreground and background colors do not bleed across occlusion silhouettes.
+When depth or `detail_mask` is present, far/low-detail background pixels receive
+a second stronger bilateral pass before silhouette and focal sharpening. Around
+depth discontinuities, a guided filter of the original image (guided by depth)
+replaces the bilateral result in a band around depth jumps so foreground and
+background colors do not bleed across occlusion silhouettes.
 
 ### Stage 2 — Perception
 
@@ -219,9 +220,11 @@ matrix cached on the quantizer for Stage 4.
 
 - **Smoothing.** A majority vote over the color-label matrix, accelerated by a
   precomputed 1-channel guided filter (grayscale guide) or 2-channel guided
-  filter (image + depth). Lineart/depth/normal barriers attenuate the vote and
-  preserve original labels at strong edges. With a segmentation mask (≤128
-  classes), each class is smoothed in isolation.
+  filter (image + depth). Far/low-detail background regions use a coarser
+  majority kernel (`k_bg`) while `detail_mask` regions use a finer kernel
+  (`k_detail`). Lineart/depth/normal barriers attenuate the vote and preserve
+  original labels at strong edges. With a segmentation mask (≤128 classes), each
+  class is smoothed in isolation.
 - **Thin cleanup.** Horizontal and vertical scanline passes plus a
   distance-transform diagonal-sliver pass merge thin ribbons narrower than
   `min_region_width`, unless a strong barrier vetoes the merge.

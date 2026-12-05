@@ -127,15 +127,40 @@ class Preprocessor:
         else:
             filtered = self.bilateral_filter(image)
 
+        h, w = image.shape[:2]
+        d_resized: np.ndarray | None = None
+        if depth is not None and depth_strength > 0.0:
+            d_resized = depth.astype(np.float32, copy=False)
+            if d_resized.shape[:2] != (h, w):
+                d_resized = cv2.resize(d_resized, (w, h), interpolation=cv2.INTER_LINEAR)
+
+        dm_resized: np.ndarray | None = None
+        if detail_mask is not None and detail_strength > 0.0:
+            dm_resized = detail_mask.astype(np.float32, copy=False)
+            if dm_resized.shape[:2] != (h, w):
+                dm_resized = cv2.resize(dm_resized, (w, h), interpolation=cv2.INTER_LINEAR)
+
+        # Strengthen smoothing on far/low-detail background before silhouette and focal sharpening
+        bg_weight: np.ndarray | None = None
+        if d_resized is not None:
+            bg_weight = np.clip((1.0 - d_resized) * float(depth_strength) * 0.75, 0.0, 0.75)
+        if dm_resized is not None:
+            dm_bg = np.clip((1.0 - dm_resized) * float(detail_strength) * 0.5, 0.0, 0.5)
+            bg_weight = dm_bg if bg_weight is None else np.maximum(bg_weight, dm_bg)
+        if bg_weight is not None and float(np.max(bg_weight)) > 0.1:
+            strong = cv2.bilateralFilter(filtered, d=15, sigmaColor=120, sigmaSpace=120)
+            bg_alpha = bg_weight[..., np.newaxis]
+            filtered = np.clip(
+                filtered.astype(np.float32) * (1.0 - bg_alpha) + strong.astype(np.float32) * bg_alpha,
+                0.0,
+                255.0,
+            ).astype(np.uint8)
+
         # Depth-guided silhouette sharpening: only within a band around depth jumps,
         # replace bilateral-smeared pixels with depth-guided filtering of the original
         # so foreground and background colors never bleed across occlusion silhouettes.
-        if depth is not None and depth_strength > 0.0:
-            h, w = image.shape[:2]
-            d = depth.astype(np.float32, copy=False)
-            if d.shape[:2] != (h, w):
-                d = cv2.resize(d, (w, h), interpolation=cv2.INTER_LINEAR)
-            depth_edges = extract_depth_edges(d)
+        if d_resized is not None:
+            depth_edges = extract_depth_edges(d_resized)
             if float(np.max(depth_edges)) > 1e-4:
                 kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
                 dilated = cv2.dilate(depth_edges, kernel, iterations=1)
@@ -143,19 +168,15 @@ class Preprocessor:
                 alpha = np.clip(band * float(depth_strength), 0.0, 1.0)[..., np.newaxis]
 
                 img_f = image.astype(np.float32)
-                dg_channels = [guided_filter_gray(d, img_f[:, :, c], radius=6, eps=1e-4) for c in range(3)]
+                dg_channels = [guided_filter_gray(d_resized, img_f[:, :, c], radius=6, eps=1e-4) for c in range(3)]
                 dg = np.stack(dg_channels, axis=2)
                 filtered = np.clip(filtered.astype(np.float32) * (1.0 - alpha) + dg * alpha, 0.0, 255.0).astype(
                     np.uint8
                 )
 
         # Attenuate bilateral blur inside high-priority detail_mask so small features stay sharp
-        if detail_mask is not None and detail_strength > 0.0:
-            h, w = image.shape[:2]
-            dm = detail_mask.astype(np.float32, copy=False)
-            if dm.shape[:2] != (h, w):
-                dm = cv2.resize(dm, (w, h), interpolation=cv2.INTER_LINEAR)
-            alpha = np.clip(dm * float(detail_strength) * 0.85, 0.0, 0.85)[..., np.newaxis]
+        if dm_resized is not None:
+            alpha = np.clip(dm_resized * float(detail_strength) * 0.85, 0.0, 0.85)[..., np.newaxis]
             filtered = np.clip(
                 filtered.astype(np.float32) * (1.0 - alpha) + image.astype(np.float32) * alpha, 0.0, 255.0
             ).astype(np.uint8)
