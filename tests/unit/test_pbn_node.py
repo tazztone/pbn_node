@@ -256,3 +256,33 @@ class TestPaintByNumberNode:
         # Outline mode still produces clean colored regions on COLORED_PREVIEW
         assert torch.equal(preview_colored, preview_outline)
         assert not torch.equal(img_outline, preview_outline)
+
+    def test_presets_consistent_and_synced_with_js(self, sample_image_tensor, temp_dir):
+        import dataclasses
+        import re
+
+        from pbn_node.backend.models import ProcessingParameters
+        from pbn_node.pbn_node import PRESETS
+
+        expected_presets = {"fast", "balanced", "portrait", "flat_art", "landscape"}
+        assert set(PRESETS.keys()) == expected_presets
+
+        param_fields = {f.name for f in dataclasses.fields(ProcessingParameters)}
+        key_sets = [set(cfg.keys()) for cfg in PRESETS.values()]
+        for ks in key_sets:
+            assert ks == key_sets[0], "All presets must control the exact same key set"
+            assert ks.issubset(param_fields)
+
+        # Verify js/pbn_preview.js PBN_PRESETS defines every Python preset name
+        js_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "js", "pbn_preview.js"))
+        with open(js_path, encoding="utf-8") as f:
+            js_src = f.read()
+        for pname in expected_presets:
+            assert re.search(rf"\b{pname}\s*:\s*\{{", js_src), f"Preset {pname} missing in js/pbn_preview.js"
+
+        # Smoke-test new presets execute cleanly
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            for pname in ("flat_art", "landscape"):
+                out = PaintByNumberNode.execute(image=sample_image_tensor, num_colors=4, preset=pname)
+                assert out[0].shape == sample_image_tensor.shape
+                assert out[4].shape == sample_image_tensor.shape

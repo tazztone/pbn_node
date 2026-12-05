@@ -147,6 +147,7 @@ class ImageProcessor:
             depth_strength=depth_strength,
             detail_mask=detail_mask,
             detail_strength=detail_strength,
+            auto_preprocess=p.auto_preprocess,
         )
 
     def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):

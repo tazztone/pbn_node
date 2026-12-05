@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import pytest
+
 from pbn_node.backend.preprocessing.preprocessor import Preprocessor
 
 
@@ -43,3 +44,27 @@ def test_histogram_equalization_invalid_channels():
     # OpenCV cvtColor should fail since it expects BGR for BGR2LAB conversion
     with pytest.raises(cv2.error):
         preprocessor.histogram_equalization(grayscale_img)
+
+
+def test_estimate_flatness_distinguishes_flat_art_from_noisy_photo():
+    prep = Preprocessor()
+    flat = np.full((128, 128, 3), 180, dtype=np.uint8)
+    flat[:, 64:] = [60, 120, 220]
+    rng = np.random.default_rng(7)
+    noisy = rng.integers(0, 256, size=(128, 128, 3), dtype=np.uint8)
+
+    assert prep.estimate_flatness(flat) >= 0.85
+    assert prep.estimate_flatness(noisy) <= 0.25
+
+
+def test_auto_preprocess_preserves_flat_art_detail():
+    prep = Preprocessor()
+    flat = np.full((64, 64, 3), 200, dtype=np.uint8)
+    flat[20:44, 30:32] = [155, 155, 155]  # 2px medium-contrast feature
+
+    out_std = prep.preprocess(flat, auto_preprocess=False)
+    out_auto = prep.preprocess(flat, auto_preprocess=True)
+
+    err_std = float(np.mean(np.abs(out_std[20:44, 30:32].astype(np.float32) - 155.0)))
+    err_auto = float(np.mean(np.abs(out_auto[20:44, 30:32].astype(np.float32) - 155.0)))
+    assert err_auto < err_std

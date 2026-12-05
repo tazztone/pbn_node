@@ -67,6 +67,29 @@ class Preprocessor:
         # Convert back to BGR
         return cv2.cvtColor(lab_equalized, cv2.COLOR_LAB2BGR)
 
+    @staticmethod
+    def estimate_flatness(image: np.ndarray) -> float:
+        """
+        Estimate how flat / pre-stylized an image is in [0.0, 1.0].
+        Flat illustrations / AI gouache score ~0.7+; raw photos score ~0.1-0.4.
+        """
+        h, w = image.shape[:2]
+        max_dim = max(h, w)
+        if max_dim > 512:
+            scale = 512.0 / max_dim
+            small = cv2.resize(image, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        else:
+            small = image
+
+        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+        max_grad = np.zeros(lab.shape[:2], dtype=np.float32)
+        for c in range(3):
+            gx = cv2.Sobel(lab[:, :, c], cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(lab[:, :, c], cv2.CV_32F, 0, 1, ksize=3)
+            mag = np.sqrt(gx * gx + gy * gy)
+            max_grad = np.maximum(max_grad, mag)
+        return float(np.mean(max_grad < 12.0))
+
     def preprocess(
         self,
         image: np.ndarray,
@@ -75,6 +98,7 @@ class Preprocessor:
         depth_strength: float = 0.0,
         detail_mask: np.ndarray | None = None,
         detail_strength: float = 0.0,
+        auto_preprocess: bool = False,
     ) -> np.ndarray:
         """
         Complete preprocessing pipeline.
@@ -84,12 +108,24 @@ class Preprocessor:
             use_clahe: Whether to apply contrast enhancement (usually bad for PBN)
             depth: Optional [H, W] float32 depth map in [0, 1]
             depth_strength: Strength of depth-guided silhouette preservation [0, 1]
+            detail_mask: Optional [H, W] float32 spatial detail mask in [0, 1]
+            detail_strength: Strength of detail_mask blur attenuation [0, 1]
+            auto_preprocess: Automatically adapt bilateral blur strength to image flatness
 
         Returns:
             Preprocessed image (BGR format)
         """
-        # Apply bilateral filter
-        filtered = self.bilateral_filter(image)
+        # Apply bilateral filter (optionally adapted to image flatness)
+        if auto_preprocess:
+            flatness = self.estimate_flatness(image)
+            if flatness >= 0.72:
+                filtered = cv2.bilateralFilter(image, d=5, sigmaColor=25, sigmaSpace=25)
+            elif flatness >= 0.50:
+                filtered = cv2.bilateralFilter(image, d=9, sigmaColor=55, sigmaSpace=55)
+            else:
+                filtered = self.bilateral_filter(image)
+        else:
+            filtered = self.bilateral_filter(image)
 
         # Depth-guided silhouette sharpening: only within a band around depth jumps,
         # replace bilateral-smeared pixels with depth-guided filtering of the original

@@ -68,6 +68,7 @@ class ProcessingParameters:
     output_mode: str = "colored"
     use_auto_albedo: bool = False
     auto_saliency: bool = False
+    auto_preprocess: bool = False
     use_clahe: bool = False
     smoothing_kernel_size: int = 9
     min_region_size: int | None = None

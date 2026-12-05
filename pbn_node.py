@@ -24,29 +24,72 @@ PRESETS: dict[str, dict[str, Any]] = {
     "fast": {
         "use_ciede2000": False,
         "use_palette_merge": True,
+        "ciede2000_merge_thresh": 10.0,
         "use_thin_cleanup": False,
+        "min_region_width": 5,
         "use_shared_borders": False,
         "label_mode": "centroid",
         "use_bezier_smooth": False,
         "use_auto_albedo": False,
+        "auto_preprocess": False,
+        "auto_saliency": False,
+        "smoothing_kernel_size": 9,
     },
     "balanced": {
         "use_ciede2000": True,
         "use_palette_merge": True,
+        "ciede2000_merge_thresh": 10.0,
         "use_thin_cleanup": True,
+        "min_region_width": 5,
         "use_shared_borders": True,
         "label_mode": "polylabel",
-        "use_bezier_smooth": False,
+        "use_bezier_smooth": True,
         "use_auto_albedo": False,
+        "auto_preprocess": True,
+        "auto_saliency": False,
+        "smoothing_kernel_size": 9,
     },
     "portrait": {
         "use_ciede2000": True,
         "use_palette_merge": True,
+        "ciede2000_merge_thresh": 7.0,
         "use_thin_cleanup": True,
+        "min_region_width": 4,
         "use_shared_borders": True,
         "label_mode": "polylabel",
-        "use_bezier_smooth": False,
+        "use_bezier_smooth": True,
         "use_auto_albedo": True,
+        "auto_preprocess": True,
+        "auto_saliency": True,
+        "smoothing_kernel_size": 7,
+    },
+    "flat_art": {
+        "use_ciede2000": True,
+        "use_palette_merge": True,
+        "ciede2000_merge_thresh": 6.5,
+        "use_thin_cleanup": True,
+        "min_region_width": 3,
+        "use_shared_borders": True,
+        "label_mode": "polylabel",
+        "use_bezier_smooth": True,
+        "use_auto_albedo": False,
+        "auto_preprocess": True,
+        "auto_saliency": True,
+        "smoothing_kernel_size": 5,
+    },
+    "landscape": {
+        "use_ciede2000": True,
+        "use_palette_merge": True,
+        "ciede2000_merge_thresh": 11.0,
+        "use_thin_cleanup": True,
+        "min_region_width": 6,
+        "use_shared_borders": True,
+        "label_mode": "polylabel",
+        "use_bezier_smooth": True,
+        "use_auto_albedo": False,
+        "auto_preprocess": True,
+        "auto_saliency": False,
+        "smoothing_kernel_size": 11,
     },
 }
 
@@ -223,12 +266,13 @@ class PaintByNumberNode(io.ComfyNode):
             ),
             io.Combo.Input(
                 "preset",
-                options=["fast", "balanced", "portrait", "custom"],
+                options=["fast", "balanced", "portrait", "flat_art", "landscape", "custom"],
                 default="balanced",
                 tooltip=(
-                    "Quick settings: 'portrait' protects faces; 'balanced' is a safe default; "
-                    "'fast' is for quick previews. Use 'custom' to unlock the manual "
-                    "advanced sliders below."
+                    "Input-type presets: 'balanced' (general photos), 'portrait' (faces/people with shadow "
+                    "removal & saliency), 'flat_art' (AI gouache/cel-shaded/vector illustrations), "
+                    "'landscape' (nature/architecture with broader shapes), 'fast' (quick preview), "
+                    "'custom' (manual advanced sliders)."
                 ),
             ),
             io.Boolean.Input(
@@ -344,6 +388,15 @@ class PaintByNumberNode(io.ComfyNode):
                     "external Albedo map is wired."
                 ),
             ),
+            io.Boolean.Input(
+                "auto_preprocess",
+                default=False,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Automatically adapt bilateral blur strength to input flatness "
+                    "(lighter blur on flat gouache/illustrations, full denoising on photos)."
+                ),
+            ),
             io.Int.Input(
                 "smoothing_kernel_size",
                 default=9,
@@ -440,6 +493,7 @@ class PaintByNumberNode(io.ComfyNode):
         material_weight=0.5,
         edge_influence=0.3,
         use_auto_albedo=False,
+        auto_preprocess=False,
         smoothing_kernel_size=9,
         min_region_size=0,
         max_regions=0,
@@ -460,6 +514,7 @@ class PaintByNumberNode(io.ComfyNode):
             output_mode=output_mode,
             use_auto_albedo=use_auto_albedo,
             auto_saliency=auto_saliency,
+            auto_preprocess=auto_preprocess,
             smoothing_kernel_size=smoothing_kernel_size,
             min_region_size=min_region_size if min_region_size > 0 else None,
             max_regions=max_regions if max_regions > 0 else None,
