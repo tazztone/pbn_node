@@ -133,3 +133,15 @@ def test_processing_parameters_print_styling_validation():
         ProcessingParameters(print_stroke_width=0.1)
     with pytest.raises(ValueError, match="print_stroke_width"):
         ProcessingParameters(print_stroke_width=5.1)
+
+
+@pytest.mark.unit
+def test_processing_parameters_numbers_density_validation():
+    assert ProcessingParameters().numbers_density == pytest.approx(1.0)
+    assert ProcessingParameters(numbers_density=0.0).numbers_density == 0.0
+    assert ProcessingParameters(numbers_density=3.0).numbers_density == 3.0
+
+    with pytest.raises(ValueError, match="numbers_density"):
+        ProcessingParameters(numbers_density=-0.1)
+    with pytest.raises(ValueError, match="numbers_density"):
+        ProcessingParameters(numbers_density=3.1)

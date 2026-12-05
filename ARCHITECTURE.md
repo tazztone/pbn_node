@@ -47,6 +47,9 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `invert_depth` | `false` | Invert the depth map when near objects are dark. |
 | `normals` | none | Optional tangent-space normal map. Preserves creases where depth is continuous. |
 | `normals_strength` | `0.5` | Normal-crease influence, `0.0`–`1.0`. |
+| `detail_mask` | none | Optional spatial importance mask (e.g. FaceDetailer, SAM2). Protects fine features while simplifying background. |
+| `detail_strength` | `0.8` | Spatial detail protection strength, `0.0`–`1.0`. |
+| `auto_saliency` | `false` | Estimate focal importance via fast Spectral Residual + LAB saliency when no `detail_mask` is wired. |
 
 ### Core controls
 
@@ -55,7 +58,7 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `num_colors` | `24` | Paint-pot count. `0` selects `k` automatically (elbow method, capped at 20). |
 | `simplification` | `1.0` | Contour detail, `0.5`–`2.0`. Higher values are easier to paint and lose detail. |
 | `output_mode` | `colored` | `colored`, `outline`, `quantized`, or `print_svg`. |
-| `preset` | `balanced` | `fast`, `balanced`, `portrait`, or `custom`. |
+| `preset` | `balanced` | `fast`, `balanced`, `portrait`, `flat_art`, `landscape`, or `custom`. |
 
 ### Advanced controls
 
@@ -73,11 +76,14 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `material_weight` | `0.5` | Albedo blend weight during quantization. `1.0` = pure albedo, `0.0` = original image. |
 | `edge_influence` | `0.3` | How strongly lineart pushes quantizer input toward flat albedo near edges, `0.0`–`1.0`. |
 | `use_auto_albedo` | `false` | Estimate shadow-free albedo with multiscale Retinex. |
+| `auto_preprocess` | `false` | Adapt bilateral blur strength automatically to input flatness (lighter blur on flat art, full denoising on photos). |
 | `smoothing_kernel_size` | `9` | Majority-vote kernel size, odd, `3`–`21`. |
 | `min_region_size` | `0` | Minimum region area in pixels. `0` auto-scales to image resolution. |
+| `max_regions` | `0` | Optional maximum region count cap (`0` = unlimited); merges cheapest low-importance regions via RAG. |
 | `print_line_color` | `#888888` | Hex color for outlines and numbers in `outline` / `print_svg` modes (light gray lets pale paint cover lines easily). |
 | `print_stroke_width` | `0.8` | Stroke width for outlines in `outline` / `print_svg` modes, `0.2`–`5.0`. |
 | `custom_palette` | `""` | Optional fixed physical paint set (`acrylic_12`, `acrylic_24`, JSON, or `#RRGGBB, Name` lines) snapped via CIEDE2000. |
+| `numbers_density` | `1.0` | Controls repeated number labels inside large/winding regions (`0` = max 1 label/region; `1.0` = balanced; up to `3.0`). |
 
 ### Presets
 
@@ -250,7 +256,10 @@ are then renumbered to consecutive ids starting at 1.
   timeout and centroid fallback); `centroid` is the faster alternative. Regions
   under 120 px² use the tiny-font fallback, and regions under 80 px² are
   skipped. Label positions avoid a dilated structural-edge exclusion mask,
-  image-edge margins, and already-placed labels; colliding labels are skipped.
+  image-edge margins, and already-placed labels; colliding labels are nudged
+  along the polygon's local distance-transform ridge before skipping. When
+  `numbers_density > 0`, genuinely large/winding regions also receive
+  well-spaced secondary labels stored in `LabelData.extra_labels`.
 - **SVG.** The viewBox is the tight region bounds plus 2 px padding. Paths are
   grouped by color and use `fill-rule="evenodd"` so holes are preserved.
   Colored mode draws fill and stroke in the same color so anti-aliasing cannot
@@ -423,10 +432,6 @@ Design rules:
 
 Open items:
 
-- **`numbers_density`** — place multiple labels in large regions by tiling
-  polylabel calls on eroded sub-regions. Requires extending `LabelData`.
-- **Label repositioning** — the current collision pass skips overlapping
-  labels; nudge them along the region skeleton instead.
 - **Interactive palette controls** — V3 frontend widgets to merge or split
   colors before generation.
 - **Tighter quality guards** — converge speck-ratio limits toward 0.30 as

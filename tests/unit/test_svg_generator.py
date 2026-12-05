@@ -175,3 +175,19 @@ class TestSVGGenerator:
         assert 'fill="#888888" font-size="12">1</text>' in svg
         assert "1: #ff0000 (60.0%)" in svg
         assert "2: #00ff00 (40.0%)" in svg
+
+    def test_generate_svg_renders_extra_labels(self, svg_generator, mock_regions, mock_colors):
+        labels = LabelData(
+            positions={1: Point(5, 5)},
+            font_sizes={1: 12},
+            skipped_regions=set(),
+            extra_labels={1: [(Point(8, 5), 10)]},
+        )
+        svg = svg_generator.generate_svg(
+            regions={1: mock_regions[1]},
+            labels=labels,
+            colors=mock_colors,
+            region_colors={1: 0},
+            print_mode=True,
+        )
+        assert svg.count(">1</text>") == 2

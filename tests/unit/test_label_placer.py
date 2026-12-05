@@ -1,6 +1,7 @@
 import pytest
-from pbn_node.backend.labeling.label_placer import LabelPlacer
 from shapely.geometry import Polygon
+
+from pbn_node.backend.labeling.label_placer import LabelPlacer
 
 
 @pytest.mark.unit
@@ -238,3 +239,48 @@ class TestLabelPlacer:
         expected_centroid = poly.centroid
         assert point.x == expected_centroid.x
         assert point.y == expected_centroid.y
+
+    def test_collision_nudging_recovers_overlapping_label(self):
+        """When two adjacent regions have colliding primary labels, the second is nudged instead of dropped."""
+        import math
+
+        # Region 1 (larger): 100x20 strip at y=[0, 20], center ~(50, 10)
+        # Region 2 (smaller): 90x20 strip at y=[20, 40], center ~(50, 30) -> distance 20 < min_dist (~21.6)
+        r1 = Polygon([(0, 0), (100, 0), (100, 20), (0, 20)])
+        r2 = Polygon([(5, 20), (95, 20), (95, 40), (5, 40)])
+        placer = LabelPlacer(label_mode="centroid", numbers_density=0.0)
+        # Make font sizes large enough that centers (50, 10) and (50, 30) collide
+        placer.min_font_size = 12
+        placer.font_size_factor = 1.4
+
+        label_data = placer.place_labels({1: r1, 2: r2}, width=100, height=40)
+        assert 1 in label_data.positions
+        assert 2 in label_data.positions
+        assert 2 not in label_data.skipped_regions
+        assert r2.contains(label_data.positions[2])
+        p1, p2 = label_data.positions[1], label_data.positions[2]
+        min_dist = max(10.0, (label_data.font_sizes[1] + label_data.font_sizes[2]) * 0.9)
+        assert math.hypot(p1.x - p2.x, p1.y - p2.y) >= min_dist
+
+    def test_numbers_density_places_extra_labels_in_large_region(self):
+        """Large wide region receives spaced secondary labels when numbers_density > 0 and none when 0."""
+        import math
+
+        wide = Polygon([(0, 0), (400, 0), (400, 100), (0, 100)])
+
+        placer_on = LabelPlacer(label_mode="polylabel", numbers_density=1.0)
+        ld_on = placer_on.place_labels({1: wide}, width=400, height=100)
+        assert 1 in ld_on.positions
+        assert 1 in ld_on.extra_labels
+        assert len(ld_on.extra_labels[1]) >= 1
+        all_pts = [ld_on.positions[1]] + [pt for pt, _ in ld_on.extra_labels[1]]
+        for pt in all_pts:
+            assert wide.contains(pt)
+        for i in range(len(all_pts)):
+            for j in range(i + 1, len(all_pts)):
+                assert math.hypot(all_pts[i].x - all_pts[j].x, all_pts[i].y - all_pts[j].y) >= 75.0
+
+        placer_off = LabelPlacer(label_mode="polylabel", numbers_density=0.0)
+        ld_off = placer_off.place_labels({1: wide}, width=400, height=100)
+        assert 1 in ld_off.positions
+        assert ld_off.extra_labels == {}

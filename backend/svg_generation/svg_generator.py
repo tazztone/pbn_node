@@ -155,28 +155,26 @@ class SVGGenerator:
 
         prec = self.coordinate_precision
 
-        for region_id, position in labels.positions.items():
-            if region_id in labels.font_sizes:
-                font_size = labels.font_sizes[region_id]
-                x = position.x
-                y = position.y
+        for region_id, position, font_size in labels.iter_all_labels():
+            x = position.x
+            y = position.y
 
-                # Use color index + 1 as the label text
-                label_text = str(region_id)
-                text_color = eff_stroke_color if print_mode else self.default_stroke_color
+            # Use color index + 1 as the label text
+            label_text = str(region_id)
+            text_color = eff_stroke_color if print_mode else self.default_stroke_color
 
-                if region_colors and region_id in region_colors:
-                    color_idx = region_colors[region_id]
-                    label_text = str(color_idx + 1)
+            if region_colors and region_id in region_colors:
+                color_idx = region_colors[region_id]
+                label_text = str(color_idx + 1)
 
-                    # For colored mode, ensure text is readable against the background
-                    if not print_mode:
-                        text_color = color_idx_to_text_color.get(color_idx, self.default_stroke_color)
+                # For colored mode, ensure text is readable against the background
+                if not print_mode:
+                    text_color = color_idx_to_text_color.get(color_idx, self.default_stroke_color)
 
-                svg_parts.append(f'    <text x="{x:.{prec}f}" ')
-                svg_parts.append(f'y="{y:.{prec}f}" ')
-                svg_parts.append(f'fill="{text_color}" ')
-                svg_parts.append(f'font-size="{font_size}">{label_text}</text>\n')
+            svg_parts.append(f'    <text x="{x:.{prec}f}" ')
+            svg_parts.append(f'y="{y:.{prec}f}" ')
+            svg_parts.append(f'fill="{text_color}" ')
+            svg_parts.append(f'font-size="{font_size}">{label_text}</text>\n')
 
         svg_parts.append("  </g>\n")
 

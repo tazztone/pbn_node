@@ -2,8 +2,10 @@
 Label placement module implementing Polylabel algorithm for optimal label positioning.
 """
 
+import math
 import time
 
+import cv2
 import numpy as np
 from shapely.geometry import Point, Polygon
 from shapely.ops import polylabel
@@ -17,12 +19,18 @@ class LabelPlacer:
     and font size calculation based on inscribed circle radius.
     """
 
-    def __init__(self, label_mode: str = "polylabel", lineart: np.ndarray | None = None):
+    def __init__(
+        self,
+        label_mode: str = "polylabel",
+        lineart: np.ndarray | None = None,
+        numbers_density: float = 1.0,
+    ):
         """Initialize label placer with default parameters.
 
         Args:
             label_mode: "polylabel" or "centroid"
             lineart: Optional edge weight map for label exclusion
+            numbers_density: Controls repeated labels in large/winding regions (0 = off)
         """
         self.initial_precision = 1.0
         self.min_precision = 0.01
@@ -34,6 +42,7 @@ class LabelPlacer:
         self.font_size_factor = 0.6
         self.label_mode = label_mode
         self.lineart = lineart
+        self.numbers_density = float(numbers_density)
         self._exclusion_mask: np.ndarray | None = None
 
         if lineart is not None:
@@ -41,8 +50,6 @@ class LabelPlacer:
 
     @staticmethod
     def _build_exclusion_mask(lineart: np.ndarray, width: int | None = None, height: int | None = None) -> np.ndarray:
-        import cv2
-
         arr = lineart
         if width is not None and height is not None and arr.shape[:2] != (height, width):
             arr = cv2.resize(arr, (width, height), interpolation=cv2.INTER_LINEAR)
@@ -220,6 +227,187 @@ class LabelPlacer:
             estimated_radius = np.sqrt(working_polygon.area / np.pi)
             return float(estimated_radius)
 
+    def _compute_local_dt(
+        self,
+        polygon: Polygon,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> tuple[np.ndarray, float, float, float] | None:
+        """
+        Rasterize polygon (with holes) into a bounded local grid (<= 256px) and compute
+        its Euclidean distance transform in original image pixel units.
+        """
+        if polygon is None or polygon.is_empty:
+            return None
+        minx, miny, maxx, maxy = polygon.bounds
+        bw = maxx - minx
+        bh = maxy - miny
+        if bw <= 1e-3 or bh <= 1e-3:
+            return None
+
+        scale = min(1.0, 256.0 / max(bw, bh))
+        gw = max(2, int(math.ceil(bw * scale)) + 1)
+        gh = max(2, int(math.ceil(bh * scale)) + 1)
+        # 1px zero border ensures distanceTransform always sees exterior background
+        # even when the polygon fills its entire bounding box (e.g. a rectangle).
+        mask = np.zeros((gh + 2, gw + 2), dtype=np.uint8)
+
+        ext = np.asarray(polygon.exterior.coords, dtype=np.float64)
+        ext_local = (
+            np.rint(np.column_stack(((ext[:, 0] - minx) * scale, (ext[:, 1] - miny) * scale))).astype(np.int32) + 1
+        )
+        cv2.fillPoly(mask, [ext_local], 255)
+
+        for interior in polygon.interiors:
+            hole = np.asarray(interior.coords, dtype=np.float64)
+            if len(hole) >= 3:
+                hole_local = (
+                    np.rint(np.column_stack(((hole[:, 0] - minx) * scale, (hole[:, 1] - miny) * scale))).astype(
+                        np.int32
+                    )
+                    + 1
+                )
+                cv2.fillPoly(mask, [hole_local], 0)
+
+        if not np.any(mask):
+            return None
+
+        dt = cv2.distanceTransform(mask, cv2.DIST_L2, 5)[1:-1, 1:-1].astype(np.float32) / float(scale)
+
+        if self._exclusion_mask is not None:
+            eh, ew = self._exclusion_mask.shape[:2]
+            xs = np.clip(np.rint(minx + (np.arange(gw, dtype=np.float32) + 0.5) / scale).astype(np.intp), 0, ew - 1)
+            ys = np.clip(np.rint(miny + (np.arange(gh, dtype=np.float32) + 0.5) / scale).astype(np.intp), 0, eh - 1)
+            excl = self._exclusion_mask[np.ix_(ys, xs)] > 0
+            dt[excl] = 0.0
+
+        return dt, float(minx), float(miny), float(scale)
+
+    @staticmethod
+    def _is_overlapping(
+        px: float,
+        py: float,
+        font_size: int,
+        placed_coords: list[tuple[float, float, int]],
+    ) -> bool:
+        for ox, oy, ofs in placed_coords:
+            min_dist = max(10.0, (font_size + ofs) * 0.9)
+            if math.hypot(px - ox, py - oy) < min_dist:
+                return True
+        return False
+
+    def _find_non_overlapping_position(
+        self,
+        polygon: Polygon,
+        font_size: int,
+        placed_coords: list[tuple[float, float, int]],
+        width: int | None = None,
+        height: int | None = None,
+    ) -> tuple[Point, float] | None:
+        """
+        Nudge a colliding label along the polygon's distance-transform ridge to the
+        deepest interior point clear of all already-placed labels.
+        """
+        local = self._compute_local_dt(polygon, width=width, height=height)
+        if local is None:
+            return None
+        dt, minx, miny, scale = local
+        gh, gw = dt.shape
+        maxx = minx + gw / scale
+        maxy = miny + gh / scale
+
+        for ox, oy, ofs in placed_coords:
+            min_dist = max(10.0, (font_size + ofs) * 0.9)
+            if ox < minx - min_dist or ox > maxx + min_dist or oy < miny - min_dist or oy > maxy + min_dist:
+                continue
+            lx = int(round((ox - minx) * scale))
+            ly = int(round((oy - miny) * scale))
+            r_px = max(1, int(math.ceil(min_dist * scale)))
+            cv2.circle(dt, (lx, ly), r_px, 0.0, -1)
+
+        max_val = float(dt.max())
+        if max_val < max(2.0, font_size * 0.35):
+            return None
+
+        ly, lx = np.unravel_index(int(np.argmax(dt)), dt.shape)
+        cand = Point(minx + (float(lx) + 0.5) / scale, miny + (float(ly) + 0.5) / scale)
+        if not polygon.contains(cand):
+            return None
+        if self._is_overlapping(cand.x, cand.y, font_size, placed_coords):
+            return None
+        return cand, max_val
+
+    def _place_extra_labels(
+        self,
+        polygon: Polygon,
+        primary_pos: Point,
+        placed_coords: list[tuple[float, float, int]],
+        width: int | None = None,
+        height: int | None = None,
+    ) -> list[tuple[Point, int]]:
+        """
+        Place well-spaced secondary labels in large or winding regions using
+        iterative distance-transform maxima.
+        """
+        local = self._compute_local_dt(polygon, width=width, height=height)
+        if local is None:
+            return []
+        dt, minx, miny, scale = local
+        gh, gw = dt.shape
+        maxx = minx + gw / scale
+        maxy = miny + gh / scale
+
+        min_dim = (
+            float(min(width, height))
+            if (width is not None and height is not None)
+            else float(max(maxx - minx, maxy - miny))
+        )
+        spacing = max(80.0, min_dim * 0.22) / self.numbers_density
+        min_peak_radius = max(6.0, (self.min_font_size / self.font_size_factor) * 0.8)
+        max_extra = min(8, max(1, int(round(4.0 * self.numbers_density))))
+
+        # Respect image edge margins
+        if width is not None and height is not None:
+            margin = max(15, int(self.min_font_size * 1.2))
+            if width > 2 * margin and height > 2 * margin:
+                xs = minx + (np.arange(gw, dtype=np.float32) + 0.5) / scale
+                ys = miny + (np.arange(gh, dtype=np.float32) + 0.5) / scale
+                dt[:, (xs < margin) | (xs > width - margin)] = 0.0
+                dt[(ys < margin) | (ys > height - margin), :] = 0.0
+
+        # Mask out spacing disk around primary label and collision disks around all other placed labels
+        px0 = int(round((primary_pos.x - minx) * scale))
+        py0 = int(round((primary_pos.y - miny) * scale))
+        cv2.circle(dt, (px0, py0), max(1, int(math.ceil(spacing * scale))), 0.0, -1)
+
+        for ox, oy, ofs in placed_coords:
+            min_dist = max(10.0, (self.max_font_size + ofs) * 0.9)
+            if ox < minx - min_dist or ox > maxx + min_dist or oy < miny - min_dist or oy > maxy + min_dist:
+                continue
+            lx = int(round((ox - minx) * scale))
+            ly = int(round((oy - miny) * scale))
+            cv2.circle(dt, (lx, ly), max(1, int(math.ceil(min_dist * scale))), 0.0, -1)
+
+        extras: list[tuple[Point, int]] = []
+        spacing_px = max(1, int(math.ceil(spacing * scale)))
+        for _ in range(max_extra):
+            peak = float(dt.max())
+            if peak < min_peak_radius:
+                break
+            ly, lx = np.unravel_index(int(np.argmax(dt)), dt.shape)
+            cv2.circle(dt, (int(lx), int(ly)), spacing_px, 0.0, -1)
+
+            cand = Point(minx + (float(lx) + 0.5) / scale, miny + (float(ly) + 0.5) / scale)
+            if not polygon.contains(cand):
+                continue
+            sec_fs = max(self.min_font_size, min(self.max_font_size, int(peak * self.font_size_factor)))
+            if self._is_overlapping(cand.x, cand.y, sec_fs, placed_coords):
+                continue
+            extras.append((cand, sec_fs))
+            placed_coords.append((float(cand.x), float(cand.y), sec_fs))
+
+        return extras
+
     def place_labels(
         self, regions: dict[int, Polygon], width: int | None = None, height: int | None = None
     ) -> LabelData:
@@ -232,11 +420,12 @@ class LabelPlacer:
             height: Optional image height to prevent edge cut-offs
 
         Returns:
-            LabelData with positions, font sizes, and skipped regions
+            LabelData with positions, font sizes, skipped regions, and extra_labels
         """
         positions = {}
         font_sizes = {}
         skipped_regions = set()
+        extra_labels: dict[int, list[tuple[Point, int]]] = {}
         placed_coords: list[tuple[float, float, int]] = []
 
         # Ensure exclusion mask matches target image dimensions
@@ -314,24 +503,44 @@ class LabelPlacer:
                             fpx, fpy = clamped_x, clamped_y
                             label_position = clamped_pt
 
-                # Prevent label overlapping/clumping with font-size-proportional spacing
-                is_overlapping = False
-                for ox, oy, ofs in placed_coords:
-                    min_dist = max(10.0, (font_size + ofs) * 0.9)
-                    if np.hypot(fpx - ox, fpy - oy) < min_dist:
-                        is_overlapping = True
-                        break
-
-                if is_overlapping:
-                    skipped_regions.add(region_id)
-                    continue
+                # Prevent label overlapping/clumping with font-size-proportional spacing;
+                # nudge along the polygon's distance-transform ridge before giving up
+                if self._is_overlapping(fpx, fpy, font_size, placed_coords):
+                    nudged = self._find_non_overlapping_position(
+                        polygon, font_size, placed_coords, width=width, height=height
+                    )
+                    if nudged is None:
+                        skipped_regions.add(region_id)
+                        continue
+                    label_position, _ = nudged
+                    fpx, fpy = float(label_position.x), float(label_position.y)
 
                 positions[region_id] = label_position
                 font_sizes[region_id] = font_size
                 placed_coords.append((fpx, fpy, font_size))
 
+                # Place secondary labels inside genuinely large/winding regions
+                if self.numbers_density > 0.0 and not is_too_small:
+                    img_area = float(width * height) if (width is not None and height is not None) else 0.0
+                    min_extra_area = max(4000.0, (img_area * 0.015) / self.numbers_density)
+                    if polygon.area >= min_extra_area:
+                        extras = self._place_extra_labels(
+                            polygon,
+                            label_position,
+                            placed_coords,
+                            width=width,
+                            height=height,
+                        )
+                        if extras:
+                            extra_labels[region_id] = extras
+
             except Exception:
                 # Skip this region if placement fails
                 skipped_regions.add(region_id)
 
-        return LabelData(positions=positions, font_sizes=font_sizes, skipped_regions=skipped_regions)
+        return LabelData(
+            positions=positions,
+            font_sizes=font_sizes,
+            skipped_regions=skipped_regions,
+            extra_labels=extra_labels,
+        )

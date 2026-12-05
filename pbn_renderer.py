@@ -160,46 +160,44 @@ class PBNRenderer:
         line_bgr: tuple[int, int, int] = (0, 0, 0),
     ) -> None:
         """Draw text labels centered on their target positions."""
-        for region_id, point in labels.positions.items():
-            if region_id in labels.font_sizes:
-                font_size = labels.font_sizes[region_id]
-                x, y = int(point.x), int(point.y)
+        for region_id, point, font_size in labels.iter_all_labels():
+            x, y = int(point.x), int(point.y)
 
-                # fontScale is roughly font_size / 24.0
-                font_scale = font_size / 24.0
-                text_color = (0, 0, 0) if is_colored else line_bgr
+            # fontScale is roughly font_size / 24.0
+            font_scale = font_size / 24.0
+            text_color = (0, 0, 0) if is_colored else line_bgr
 
-                # Determine the paint number for this region
-                if region_colors and region_id in region_colors:
-                    color_idx = region_colors[region_id] % len(palette.hex_colors)
-                    label_text = str(region_colors[region_id] + 1)
-                else:
-                    # Fallback only if mapping is missing
-                    color_idx = 0
-                    label_text = "?"
+            # Determine the paint number for this region
+            if region_colors and region_id in region_colors:
+                color_idx = region_colors[region_id] % len(palette.hex_colors)
+                label_text = str(region_colors[region_id] + 1)
+            else:
+                # Fallback only if mapping is missing
+                color_idx = 0
+                label_text = "?"
 
-                # Ensure visibility in colored mode
-                if is_colored and palette.hex_colors:
-                    hex_color = palette.hex_colors[color_idx]
-                    rgb = self._hex_to_rgb(hex_color)
-                    # Relative luminance: 0.299R + 0.587G + 0.114B
-                    luminance = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
-                    if luminance < 128:
-                        text_color = (255, 255, 255)
+            # Ensure visibility in colored mode
+            if is_colored and palette.hex_colors:
+                hex_color = palette.hex_colors[color_idx]
+                rgb = self._hex_to_rgb(hex_color)
+                # Relative luminance: 0.299R + 0.587G + 0.114B
+                luminance = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+                if luminance < 128:
+                    text_color = (255, 255, 255)
 
-                (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
-                org = (x - tw // 2, y + th // 2)
+            (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+            org = (x - tw // 2, y + th // 2)
 
-                cv2.putText(
-                    canvas,
-                    label_text,
-                    org,
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    font_scale,
-                    text_color,
-                    1,
-                    cv2.LINE_AA,
-                )
+            cv2.putText(
+                canvas,
+                label_text,
+                org,
+                cv2.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                text_color,
+                1,
+                cv2.LINE_AA,
+            )
 
     @staticmethod
     def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:

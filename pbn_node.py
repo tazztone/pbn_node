@@ -456,6 +456,18 @@ class PaintByNumberNode(io.ComfyNode):
                     "Leave empty for automatic K-means."
                 ),
             ),
+            io.Float.Input(
+                "numbers_density",
+                default=1.0,
+                min=0.0,
+                max=3.0,
+                step=0.25,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Controls repeated number labels inside large/winding regions. "
+                    "0 = max 1 label per region; 1.0 = balanced; higher = denser."
+                ),
+            ),
         ]
 
     @classmethod
@@ -529,6 +541,7 @@ class PaintByNumberNode(io.ComfyNode):
         print_line_color="#888888",
         print_stroke_width=0.8,
         custom_palette="",
+        numbers_density=1.0,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -553,6 +566,7 @@ class PaintByNumberNode(io.ComfyNode):
             print_line_color=print_line_color,
             print_stroke_width=print_stroke_width,
             custom_palette=custom_palette,
+            numbers_density=numbers_density,
         )
 
         # 2. Apply preset overrides via dataclasses.replace

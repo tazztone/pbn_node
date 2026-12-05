@@ -369,7 +369,11 @@ class ImageProcessor:
         palette, renumbered_colors = prune_and_sort_palette(palette, renumbered_colors)
 
         h, w = quantized.shape[:2]
-        label_placer = LabelPlacer(label_mode=p.label_mode, lineart=lineart_map)
+        label_placer = LabelPlacer(
+            label_mode=p.label_mode,
+            lineart=lineart_map,
+            numbers_density=p.numbers_density,
+        )
         label_data = label_placer.place_labels(cleaned_regions, width=w, height=h)
 
         coverages = compute_color_coverage(cleaned_regions, renumbered_colors, palette.color_count)

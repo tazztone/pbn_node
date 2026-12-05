@@ -4,6 +4,7 @@ Defines core data structures used throughout the processing pipeline.
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -77,6 +78,7 @@ class ProcessingParameters:
     print_line_color: str = "#888888"
     print_stroke_width: float = 0.8
     custom_palette: str = ""
+    numbers_density: float = 1.0
 
     def __post_init__(self):
         # Validate simplification range
@@ -98,6 +100,8 @@ class ProcessingParameters:
         self.print_line_color = raw_color.lower()
         if not (0.2 <= self.print_stroke_width <= 5.0):
             raise ValueError("print_stroke_width must be between 0.2 and 5.0")
+        if not (0.0 <= self.numbers_density <= 3.0):
+            raise ValueError("numbers_density must be between 0.0 and 3.0")
 
 
 @dataclass
@@ -126,9 +130,18 @@ class RegionData:
 class LabelData:
     """Data about label placement."""
 
-    positions: dict[int, Point]  # Region ID -> Label position
-    font_sizes: dict[int, int]  # Region ID -> Font size
+    positions: dict[int, Point]  # Region ID -> Primary label position
+    font_sizes: dict[int, int]  # Region ID -> Primary font size
     skipped_regions: set[int]  # Regions too small for labels
+    extra_labels: dict[int, list[tuple[Point, int]]] = field(default_factory=dict)
+
+    def iter_all_labels(self) -> Iterator[tuple[int, Point, int]]:
+        """Yield (region_id, point, font_size) for every primary and secondary label."""
+        for region_id, position in self.positions.items():
+            if region_id in self.font_sizes:
+                yield (region_id, position, self.font_sizes[region_id])
+            for extra_pt, extra_fs in self.extra_labels.get(region_id, ()):
+                yield (region_id, extra_pt, extra_fs)
 
 
 @dataclass
