@@ -149,6 +149,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) How strongly the lineart edges influence region boundaries. "
@@ -158,6 +159,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "invert_lineart",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Invert lineart edge map (enable for black lines on white background).",
             ),
@@ -175,6 +177,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) How strongly depth silhouettes guide preprocessing, region boundaries, "
@@ -184,6 +187,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "invert_depth",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Invert depth map (enable if near objects are dark instead of bright).",
             ),
@@ -201,6 +205,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) How strongly surface normal creases preserve outlines.",
             ),
@@ -218,12 +223,14 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) How strongly detail_mask (or auto_saliency) protects fine features.",
             ),
             io.Boolean.Input(
                 "auto_saliency",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Automatically estimate focal importance via fast Spectral Residual saliency "
@@ -288,6 +295,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_ciede2000",
                 default=True,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Uses the industry-standard CIEDE2000 formula which matches "
@@ -298,6 +306,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_palette_merge",
                 default=True,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Automatically combines very similar colors (e.g., two "
@@ -310,6 +319,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=2.0,
                 max=20.0,
                 step=0.5,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) How aggressive to be when merging similar colors. Higher "
@@ -319,6 +329,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_thin_cleanup",
                 default=True,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Removes very thin regions that are difficult to paint.",
             ),
@@ -327,6 +338,7 @@ class PaintByNumberNode(io.ComfyNode):
                 default=5,
                 min=2,
                 max=20,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Minimum pixel size for a region. Smaller bits will be "
@@ -336,6 +348,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_shared_borders",
                 default=True,
+                optional=True,
                 advanced=True,
                 tooltip=("(Advanced) Uses shared paths in SVG to prevent 'white gaps' between regions when rendering."),
             ),
@@ -343,6 +356,7 @@ class PaintByNumberNode(io.ComfyNode):
                 "label_mode",
                 options=["centroid", "polylabel"],
                 default="polylabel",
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) 'polylabel' ensures numbers are placed in the widest part "
@@ -352,6 +366,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_bezier_smooth",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Converts jagged pixel edges into smooth, flowing curves. "
@@ -364,6 +379,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=1.0,
                 max=5.0,
                 step=0.1,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Weighting multiplier for the protected subject regions.",
             ),
@@ -373,6 +389,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.1,
+                optional=True,
                 advanced=True,
                 tooltip=("1.0 uses pure albedo (flattest look); 0.5 blends them for balance."),
             ),
@@ -382,6 +399,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Weight of lineart edges on color quantization. High values "
@@ -391,6 +409,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_auto_albedo",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Automatically estimates shadow-free colors using Retinex. "
@@ -401,6 +420,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "auto_preprocess",
                 default=False,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Automatically adapt bilateral blur strength to input flatness "
@@ -413,6 +433,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=1,
                 max=21,
                 step=2,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Size of the majority smoothing kernel (odd; 1 = off / bypass).",
             ),
@@ -422,6 +443,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0,
                 max=5000,
                 step=10,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Minimum region area in pixels. 0 = auto-scaled to image resolution.",
             ),
@@ -431,6 +453,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0,
                 max=5000,
                 step=25,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Optional maximum region count target (0 = unlimited). "
@@ -440,6 +463,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.String.Input(
                 "print_line_color",
                 default="#888888",
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Hex color for outlines and numbers in outline/print_svg modes "
@@ -452,6 +476,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.2,
                 max=5.0,
                 step=0.1,
+                optional=True,
                 advanced=True,
                 tooltip="(Advanced) Line width for outlines in outline/print_svg modes.",
             ),
@@ -459,6 +484,7 @@ class PaintByNumberNode(io.ComfyNode):
                 "custom_palette",
                 default="",
                 multiline=True,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Snap colors to a fixed physical paint set via CIEDE2000. "
@@ -472,6 +498,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=3.0,
                 step=0.25,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Controls repeated number labels inside large/winding regions. "
@@ -484,6 +511,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0,
                 max=4096,
                 step=64,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Normalize internal processing long edge to this pixel limit "
@@ -497,6 +525,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=200.0,
                 step=1.0,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Optional physical print width in cm for the SVG document "
@@ -509,6 +538,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.5,
                 max=3.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Emphasizes chromatic a*/b* channels during CIELAB K-means so small "
@@ -521,6 +551,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Non-destructive shadow toe-lift during clustering only, separating "
@@ -533,6 +564,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=1.0,
                 step=0.05,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Opacity of faint region boundaries in colored mode (0 = off). "
@@ -542,6 +574,7 @@ class PaintByNumberNode(io.ComfyNode):
             io.Boolean.Input(
                 "use_bilateral",
                 default=True,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) Apply edge-preserving bilateral blur in Stage 1. "
@@ -554,6 +587,7 @@ class PaintByNumberNode(io.ComfyNode):
                 min=0.0,
                 max=60.0,
                 step=1.0,
+                optional=True,
                 advanced=True,
                 tooltip=(
                     "(Advanced) CIELAB Delta-E gate protecting small high-contrast details "

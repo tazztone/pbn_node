@@ -104,6 +104,9 @@ class TestPaintByNumberNode:
         exec_params = set(inspect.signature(PaintByNumberNode.execute).parameters.keys())
         assert input_ids == exec_params
         assert "invert_lineart" in input_ids
+        # Every advanced input must be optional so older saved workflows validate cleanly
+        non_optional_advanced = [inp.name for inp in schema.inputs if inp.advanced and not inp.optional]
+        assert non_optional_advanced == []
 
     def test_batch_broadcasting_and_output_types(self, sample_image_tensor, temp_dir):
         import torch

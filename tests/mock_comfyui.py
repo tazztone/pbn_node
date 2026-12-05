@@ -43,6 +43,8 @@ def install_comfyui_mocks():
             def Input(name, *args, **kwargs):  # noqa: N802
                 m = MagicMock(name=name)
                 m.name = name
+                m.optional = kwargs.get("optional", False)
+                m.advanced = kwargs.get("advanced", False)
                 return m
 
             @staticmethod
