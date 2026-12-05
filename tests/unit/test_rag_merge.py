@@ -94,3 +94,31 @@ def test_rag_max_regions_trims_background_before_detail_mask():
     # Unprotected bottom-row squares were trimmed into background
     for x0 in (6, 26, 46):
         assert region_colors[int(segmented[45, x0 + 5])] == 0
+
+
+@pytest.mark.unit
+def test_rag_merges_unpaintable_thin_ribbon_by_inscribed_radius():
+    # Colors: 1=dark blue (40,128,90), 2=light cyan ribbon (180,120,115), 3=pale sky (195,122,120)
+    colors = np.array(
+        [
+            [40.0, 128.0, 90.0],
+            [180.0, 120.0, 115.0],
+            [195.0, 122.0, 120.0],
+        ],
+        dtype=np.float32,
+    )
+    mat = np.ones((60, 60), dtype=np.int32)
+    mat[:, 30:] = 3
+    # Long thin 4x40 ribbon (area=160 > min_region_size=40, but max_r=2.0 < min_r=3.5)
+    mat[10:50, 26:30] = 2
+    # Wide 18x18 block of color 2 on the left (max_r=9.0 -> must survive)
+    mat[5:23, 5:23] = 2
+
+    seg = RegionSegmenter(use_ciede2000=True, use_thin_cleanup=True, min_region_width=5, min_region_size=40)
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    segmented, region_colors = seg._get_regions_pbnify(mat, color_dist_matrix=dist_mat)
+
+    # Thin ribbon merged into closest color neighbor (pale sky, color_idx 2)
+    assert region_colors[int(segmented[30, 28])] == 2
+    # Wide block survived as color_idx 1
+    assert region_colors[int(segmented[14, 14])] == 1

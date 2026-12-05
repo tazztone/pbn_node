@@ -225,10 +225,12 @@ matrix cached on the quantizer for Stage 4.
 - **Thin cleanup.** Horizontal and vertical scanline passes plus a
   distance-transform diagonal-sliver pass merge thin ribbons narrower than
   `min_region_width`, unless a strong barrier vetoes the merge.
-- **Small-region merge.** Components below `min_region_size` (or the
-  resolution-scaled default `max(10, H×W/50000)`) are folded into the neighbor
-  with the lowest edge cost, including segmentation mismatch and depth
-  difference.
+- **Small-region & inscribed-radius merge.** Components below `min_region_size`
+  (or the resolution-scaled default `max(10, H×W/10000)`, aligned with
+  `LabelPlacer`'s legibility floor) or with a distance-transform inscribed
+  radius too narrow for `min_region_width` (relaxed inside `detail_mask`) are
+  folded into the neighbor with the lowest CIEDE2000 + edge + segmentation +
+  depth cost via a RAG priority queue.
 - **Depth split.** Without a segmentation mask and with
   `depth_strength >= 0.3`, same-color regions are split across strong depth
   silhouettes; barrier pixels are assigned to the depth-closest component.

@@ -451,18 +451,37 @@ class RegionSegmenter:
         if self.min_region_size is not None:
             min_region_size = self.min_region_size
         else:
-            min_region_size = max(10, (h * w) // 50000)
+            min_region_size = max(10, (h * w) // 10000)
 
         veto_threshold = max(0.2, 0.9 - (self.lineart_strength * 0.8))
         seg_mask = self.segmentation_mask
         split_by_seg = seg_mask is not None and len(np.unique(seg_mask)) <= 128
+        compute_radius = self.use_thin_cleanup and self.min_region_width >= 3
+        max_dt_area = (h * w) // 4
+        large_r = float(min(h, w))
 
         # Pass 1a: Label all initial 4-connected components
         comp_map = np.zeros((h, w), dtype=np.int32)
         comp_color_list: list[int] = [0]
         comp_area_list: list[int] = [0]
         comp_seg_list: list[int] = [0]
+        comp_max_r_list: list[float] = [0.0]
         next_c = 1
+
+        def _component_max_r(labels_arr: np.ndarray, stats_arr: np.ndarray, comp_idx: int, area_val: int) -> float:
+            if not compute_radius or area_val <= 0:
+                return large_r
+            if area_val > max_dt_area:
+                return large_r
+            x0 = int(stats_arr[comp_idx, cv2.CC_STAT_LEFT])
+            y0 = int(stats_arr[comp_idx, cv2.CC_STAT_TOP])
+            bw = int(stats_arr[comp_idx, cv2.CC_STAT_WIDTH])
+            bh = int(stats_arr[comp_idx, cv2.CC_STAT_HEIGHT])
+            comp_local = (labels_arr[y0 : y0 + bh, x0 : x0 + bw] == comp_idx).astype(np.uint8)
+            padded = np.zeros((bh + 2, bw + 2), dtype=np.uint8)
+            padded[1:-1, 1:-1] = comp_local
+            dt = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
+            return float(dt.max())
 
         for color_id in np.unique(mat):
             cid = int(color_id)
@@ -474,19 +493,23 @@ class RegionSegmenter:
                     mask = (color_mask & (seg_mask == seg_id)).astype(np.uint8)
                     num_l, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
                     for i in range(1, num_l):
+                        area_i = int(stats[i, cv2.CC_STAT_AREA])
                         comp_map[labels == i] = next_c
                         comp_color_list.append(cid)
-                        comp_area_list.append(int(stats[i, cv2.CC_STAT_AREA]))
+                        comp_area_list.append(area_i)
                         comp_seg_list.append(int(seg_id))
+                        comp_max_r_list.append(_component_max_r(labels, stats, i, area_i))
                         next_c += 1
             else:
                 mask = color_mask.astype(np.uint8)
                 num_l, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
                 for i in range(1, num_l):
+                    area_i = int(stats[i, cv2.CC_STAT_AREA])
                     comp_map[labels == i] = next_c
                     comp_color_list.append(cid)
-                    comp_area_list.append(int(stats[i, cv2.CC_STAT_AREA]))
+                    comp_area_list.append(area_i)
                     comp_seg_list.append(0)
+                    comp_max_r_list.append(_component_max_r(labels, stats, i, area_i))
                     next_c += 1
 
         n_comps = next_c - 1
@@ -494,6 +517,7 @@ class RegionSegmenter:
             comp_area = np.array(comp_area_list, dtype=np.int64)
             comp_color = np.array(comp_color_list, dtype=np.int32)
             comp_seg = np.array(comp_seg_list, dtype=np.int32)
+            comp_max_r = np.array(comp_max_r_list, dtype=np.float32)
 
             if self.detail_mask is not None and self.detail_strength > 0.0:
                 imp_sums = np.bincount(
@@ -567,6 +591,21 @@ class RegionSegmenter:
                     return max(4, int(round(min_region_size * (1.0 - 0.75 * imp_u))))
                 return min_region_size
 
+            base_min_r = 0.5 * (float(self.min_region_width) + 2.0) if compute_radius else 0.0
+
+            def _eff_min_radius(u: int) -> float:
+                if base_min_r <= 0.0:
+                    return 0.0
+                imp_u = float(comp_imp[u])
+                if imp_u > 0.0:
+                    return max(1.0, base_min_r * (1.0 - 0.65 * imp_u))
+                return base_min_r
+
+            def _needs_merge(u: int) -> bool:
+                if int(comp_area[u]) < _eff_min_size(u):
+                    return True
+                return compute_radius and float(comp_max_r[u]) < _eff_min_radius(u)
+
             def _merge_cost(u: int, v: int, min_edge: float) -> float:
                 cu = int(comp_color[u])
                 cv = int(comp_color[v])
@@ -612,6 +651,8 @@ class RegionSegmenter:
                 if has_depth:
                     comp_depth[v] = (comp_depth[u] * a_u + comp_depth[v] * a_v) / max(tot, 1)
                 comp_area[v] = tot
+                if float(comp_max_r[u]) > float(comp_max_r[v]):
+                    comp_max_r[v] = comp_max_r[u]
                 adj[v].pop(u, None)
                 for nb, rec in adj[u].items():
                     if nb == v or not alive[nb]:
@@ -629,10 +670,10 @@ class RegionSegmenter:
                         adj[nb][v] = existing
                 adj[u].clear()
 
-            # Pass 1b: Priority-queue merge of sub-threshold specks
+            # Pass 1b: Priority-queue merge of sub-threshold specks & narrow ribbons
             heap: list[tuple[float, int, int]] = []
             for u in range(1, next_c):
-                if int(comp_area[u]) < _eff_min_size(u):
+                if _needs_merge(u):
                     bn = _best_neighbor(u, allow_vetoed=False)
                     if bn is not None:
                         heapq.heappush(heap, (bn[0], u, bn[1]))
@@ -640,7 +681,7 @@ class RegionSegmenter:
             active_count = n_comps
             while heap:
                 _cost, u, v = heapq.heappop(heap)
-                if not alive[u] or int(comp_area[u]) >= _eff_min_size(u):
+                if not alive[u] or not _needs_merge(u):
                     continue
                 v = _find(v)
                 if not alive[v] or u == v:
@@ -650,7 +691,7 @@ class RegionSegmenter:
                     continue
                 _absorb(u, v)
                 active_count -= 1
-                if int(comp_area[v]) < _eff_min_size(v):
+                if _needs_merge(v):
                     bn = _best_neighbor(v, allow_vetoed=False)
                     if bn is not None:
                         heapq.heappush(heap, (bn[0], v, bn[1]))
