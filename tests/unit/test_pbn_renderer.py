@@ -156,3 +156,20 @@ class TestPBNRenderer:
 
         assert not called
         assert np.all(canvas == 0)
+
+    def test_render_outline_custom_print_line_color(self, renderer, palette):
+        regions = {1: Polygon([(5, 5), (25, 5), (25, 25), (5, 25)])}
+        labels = LabelData(positions={1: Point(15, 15)}, font_sizes={1: 12}, skipped_regions=set())
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            30,
+            30,
+            mode="outline",
+            region_colors={1: 0},
+            print_line_color="#888888",
+            print_stroke_width=0.8,
+        )
+        # Border pixel at (5, 5) should be gray (136, 136, 136) in BGR
+        assert np.array_equal(canvas[5, 5], [0x88, 0x88, 0x88])

@@ -75,6 +75,8 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `use_auto_albedo` | `false` | Estimate shadow-free albedo with multiscale Retinex. |
 | `smoothing_kernel_size` | `9` | Majority-vote kernel size, odd, `3`–`21`. |
 | `min_region_size` | `0` | Minimum region area in pixels. `0` auto-scales to image resolution. |
+| `print_line_color` | `#888888` | Hex color for outlines and numbers in `outline` / `print_svg` modes (light gray lets pale paint cover lines easily). |
+| `print_stroke_width` | `0.8` | Stroke width for outlines in `outline` / `print_svg` modes, `0.2`–`5.0`. |
 
 ### Presets
 
@@ -250,9 +252,10 @@ are then renumbered to consecutive ids starting at 1.
   grouped by color and use `fill-rule="evenodd"` so holes are preserved.
   Colored mode draws fill and stroke in the same color so anti-aliasing cannot
   show gaps, and chooses black/white label text by luminance. Print mode uses
-  white fills and black boundaries; when shared borders are enabled it also
-  emits deduplicated shared borders and an outer frame. A palette comment is
-  embedded, coordinates use one decimal place, and
+  white fills and configurable `print_line_color` (default `#888888`) /
+  `print_stroke_width` (default `0.8`) boundaries and numbers; when shared borders are enabled it also
+  emits deduplicated shared borders and an outer frame. A palette comment with
+  area coverage percentages is embedded, coordinates use one decimal place, and
   labels print `color_index + 1` so every island of one paint pot shares a
   number.
 - **Result.** Returns `SVGResult` with the SVG, palette, regions, labels,
@@ -272,7 +275,7 @@ the original image resolution. Raster and vector outputs evolve independently.
 
 `COLORED_PREVIEW` always uses `colored` with `draw_labels=False`.
 `PALETTE_CHART` is a fixed-width 512 px chart with one row per paint pot: number,
-swatch, hex, and RGB values.
+swatch, hex, RGB values, and area coverage percentage.
 
 ## ComfyUI integration
 

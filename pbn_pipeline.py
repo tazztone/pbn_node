@@ -7,6 +7,7 @@ import numpy as np
 
 from .backend.labeling.label_placer import LabelPlacer
 from .backend.models import PerceptionInputs, ProcessingParameters, SVGResult
+from .backend.palette_chart import compute_color_coverage
 from .backend.preprocessing.depth import extract_depth_creases, extract_depth_edges, extract_normal_edges
 from .backend.preprocessing.preprocessor import Preprocessor
 from .backend.preprocessing.retinex import multiscale_retinex
@@ -360,6 +361,7 @@ class ImageProcessor:
         label_placer = LabelPlacer(label_mode=p.label_mode, lineart=lineart_map)
         label_data = label_placer.place_labels(cleaned_regions, width=w, height=h)
 
+        coverages = compute_color_coverage(cleaned_regions, renumbered_colors, palette.color_count)
         svg_content = self.svg_generator.generate_svg(
             cleaned_regions,
             label_data,
@@ -368,6 +370,9 @@ class ImageProcessor:
             shared_borders=renumbered_borders,
             use_shared_borders=p.use_shared_borders,
             print_mode=(p.output_mode in ("outline", "print_svg")),
+            stroke_color=p.print_line_color,
+            stroke_width=p.print_stroke_width,
+            coverages=coverages,
         )
 
         processing_time = time.perf_counter() - start_time

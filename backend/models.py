@@ -3,6 +3,7 @@ Data models for the Paint By Number Generator.
 Defines core data structures used throughout the processing pipeline.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -73,6 +74,8 @@ class ProcessingParameters:
     smoothing_kernel_size: int = 9
     min_region_size: int | None = None
     max_regions: int | None = None
+    print_line_color: str = "#888888"
+    print_stroke_width: float = 0.8
 
     def __post_init__(self):
         # Validate simplification range
@@ -86,6 +89,14 @@ class ProcessingParameters:
             raise ValueError("num_colors must be at least 2 if provided")
         if self.max_regions is not None and self.max_regions < 2:
             raise ValueError("max_regions must be at least 2 if provided")
+        raw_color = self.print_line_color.strip() if isinstance(self.print_line_color, str) else ""
+        if raw_color and not raw_color.startswith("#"):
+            raw_color = f"#{raw_color}"
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", raw_color):
+            raise ValueError("print_line_color must be a valid #RRGGBB hex color")
+        self.print_line_color = raw_color.lower()
+        if not (0.2 <= self.print_stroke_width <= 5.0):
+            raise ValueError("print_stroke_width must be between 0.2 and 5.0")
 
 
 @dataclass

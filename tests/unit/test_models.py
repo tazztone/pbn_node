@@ -1,4 +1,5 @@
 import pytest
+
 from pbn_node.backend.models import PerceptionInputs, ProcessingParameters
 
 
@@ -15,6 +16,7 @@ def test_perception_inputs_material_weight_validation():
     with pytest.raises(ValueError, match="material_weight must be between 0.0 and 1.0"):
         PerceptionInputs(material_weight=1.01)
 
+
 @pytest.mark.unit
 def test_perception_inputs_subject_priority_validation():
     # Test valid subject_priority
@@ -27,6 +29,7 @@ def test_perception_inputs_subject_priority_validation():
         PerceptionInputs(subject_priority=0.99)
     with pytest.raises(ValueError, match="subject_priority must be between 1.0 and 5.0"):
         PerceptionInputs(subject_priority=5.01)
+
 
 @pytest.mark.unit
 def test_perception_inputs_edge_influence_validation():
@@ -41,6 +44,7 @@ def test_perception_inputs_edge_influence_validation():
     with pytest.raises(ValueError, match="edge_influence must be between 0.0 and 1.0"):
         PerceptionInputs(edge_influence=1.01)
 
+
 @pytest.mark.unit
 def test_perception_inputs_lineart_strength_validation():
     # Test valid lineart_strength
@@ -53,6 +57,7 @@ def test_perception_inputs_lineart_strength_validation():
         PerceptionInputs(lineart_strength=-0.01)
     with pytest.raises(ValueError, match="lineart_strength must be between 0.0 and 1.0"):
         PerceptionInputs(lineart_strength=1.01)
+
 
 @pytest.mark.unit
 def test_processing_parameters_simplification_validation():
@@ -73,13 +78,9 @@ def test_processing_parameters_ciede2000_merge_thresh_validation():
     ProcessingParameters(ciede2000_merge_thresh=20.0)
 
     # Test invalid ciede2000_merge_thresh
-    with pytest.raises(
-        ValueError, match="ciede2000_merge_thresh must be between 2.0 and 20.0"
-    ):
+    with pytest.raises(ValueError, match="ciede2000_merge_thresh must be between 2.0 and 20.0"):
         ProcessingParameters(ciede2000_merge_thresh=1.99)
-    with pytest.raises(
-        ValueError, match="ciede2000_merge_thresh must be between 2.0 and 20.0"
-    ):
+    with pytest.raises(ValueError, match="ciede2000_merge_thresh must be between 2.0 and 20.0"):
         ProcessingParameters(ciede2000_merge_thresh=20.01)
 
 
@@ -96,6 +97,7 @@ def test_processing_parameters_min_region_width_validation():
     with pytest.raises(ValueError, match="min_region_width must be between 2 and 20"):
         ProcessingParameters(min_region_width=21)
 
+
 @pytest.mark.unit
 def test_processing_parameters_num_colors_validation():
     # Test valid num_colors
@@ -110,3 +112,24 @@ def test_processing_parameters_num_colors_validation():
         ProcessingParameters(num_colors=0)
     with pytest.raises(ValueError, match="num_colors must be at least 2 if provided"):
         ProcessingParameters(num_colors=-1)
+
+
+@pytest.mark.unit
+def test_processing_parameters_print_styling_validation():
+    p_default = ProcessingParameters()
+    assert p_default.print_line_color == "#888888"
+    assert p_default.print_stroke_width == pytest.approx(0.8)
+
+    # Accepts uppercase and missing leading '#'
+    assert ProcessingParameters(print_line_color="AABBCC").print_line_color == "#aabbcc"
+    assert ProcessingParameters(print_line_color="#000000", print_stroke_width=0.2).print_stroke_width == 0.2
+    assert ProcessingParameters(print_stroke_width=5.0).print_stroke_width == 5.0
+
+    with pytest.raises(ValueError, match="print_line_color"):
+        ProcessingParameters(print_line_color="#fff")
+    with pytest.raises(ValueError, match="print_line_color"):
+        ProcessingParameters(print_line_color="not-a-color")
+    with pytest.raises(ValueError, match="print_stroke_width"):
+        ProcessingParameters(print_stroke_width=0.1)
+    with pytest.raises(ValueError, match="print_stroke_width"):
+        ProcessingParameters(print_stroke_width=5.1)

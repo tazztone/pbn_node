@@ -28,6 +28,9 @@ class SVGGenerator:
         shared_borders: dict[int, list] | None = None,
         use_shared_borders: bool = True,
         print_mode: bool = False,
+        stroke_color: str | None = None,
+        stroke_width: float | None = None,
+        coverages: list[float] | None = None,
     ) -> str:
         """
         Generate complete SVG content.
@@ -61,8 +64,12 @@ class SVGGenerator:
         svg_parts.append(f'height="{height:.{self.coordinate_precision}f}">')
         svg_parts.append("\n")
 
+        eff_stroke_color = stroke_color if stroke_color is not None else self.default_stroke_color
+        eff_stroke_width = stroke_width if stroke_width is not None else self.default_stroke_width
+        sw_str = f"{eff_stroke_width:g}"
+
         # Embed color palette as comment
-        svg_parts.append(self.embed_color_palette(colors))
+        svg_parts.append(self.embed_color_palette(colors, coverages=coverages))
         svg_parts.append("\n")
 
         # Group paths by color
@@ -74,11 +81,12 @@ class SVGGenerator:
             fill_color = "#ffffff" if print_mode else color_hex
 
             if print_mode:
-                fill_stroke = "none" if (use_shared_borders and shared_borders) else self.default_stroke_color
+                fill_stroke = "none" if (use_shared_borders and shared_borders) else eff_stroke_color
             else:
                 fill_stroke = color_hex  # Same as fill to prevent anti-aliasing gaps
 
-            stroke_width_attr = "" if fill_stroke == "none" else f' stroke-width="{self.default_stroke_width}"'
+            group_sw = sw_str if print_mode else self.default_stroke_width
+            stroke_width_attr = "" if fill_stroke == "none" else f' stroke-width="{group_sw}"'
 
             svg_parts.append(
                 f'  <g fill="{fill_color}" stroke="{fill_stroke}"{stroke_width_attr} fill-rule="evenodd">\n'
@@ -94,8 +102,8 @@ class SVGGenerator:
 
         # Add shared borders if enabled (only in print mode to avoid black lines on colored SVG)
         if use_shared_borders and shared_borders and print_mode:
-            svg_parts.append(f'  <g fill="none" stroke="{self.default_stroke_color}" ')
-            svg_parts.append(f'stroke-width="{self.default_stroke_width}">\n')
+            svg_parts.append(f'  <g fill="none" stroke="{eff_stroke_color}" ')
+            svg_parts.append(f'stroke-width="{sw_str}">\n')
 
             # Use a set to avoid drawing the same border twice
             drawn_borders = set()
@@ -155,7 +163,7 @@ class SVGGenerator:
 
                 # Use color index + 1 as the label text
                 label_text = str(region_id)
-                text_color = self.default_stroke_color
+                text_color = eff_stroke_color if print_mode else self.default_stroke_color
 
                 if region_colors and region_id in region_colors:
                     color_idx = region_colors[region_id]
@@ -208,12 +216,17 @@ class SVGGenerator:
 
         return grouped
 
-    def embed_color_palette(self, colors: ColorPalette) -> str:
+    def embed_color_palette(
+        self,
+        colors: ColorPalette,
+        coverages: list[float] | None = None,
+    ) -> str:
         """
         Generate color palette as SVG comment.
 
         Args:
             colors: ColorPalette with color information
+            coverages: Optional list of area percentages [0.0..100.0] per color index
 
         Returns:
             SVG comment string with color palette
@@ -221,7 +234,8 @@ class SVGGenerator:
         comment_parts = ["  <!-- Color Palette:\n"]
 
         for i, hex_color in enumerate(colors.hex_colors, 1):
-            comment_parts.append(f"    {i}: {hex_color}\n")
+            cov_suffix = f" ({coverages[i - 1]:.1f}%)" if (coverages is not None and (i - 1) < len(coverages)) else ""
+            comment_parts.append(f"    {i}: {hex_color}{cov_suffix}\n")
 
         comment_parts.append("  -->")
 

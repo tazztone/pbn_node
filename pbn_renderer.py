@@ -26,6 +26,8 @@ class PBNRenderer:
         shared_borders: dict[int, list[LineString]] | None = None,
         use_shared_borders: bool = True,
         draw_labels: bool = True,
+        print_line_color: str = "#000000",
+        print_stroke_width: float = 1.0,
     ) -> np.ndarray:
         """
         Render PBN to numpy array.
@@ -53,6 +55,10 @@ class PBNRenderer:
             # Both "outline" and "print_svg" have white backgrounds
             canvas = np.ones((height, width, 3), dtype=np.uint8) * 255
 
+        pr, pg, pb = self._hex_to_rgb(print_line_color)
+        line_bgr = (pb, pg, pr)
+        line_thickness = max(1, int(round(print_stroke_width)))
+
         self._fill_regions(
             canvas,
             regions,
@@ -63,10 +69,12 @@ class PBNRenderer:
             region_colors,
             shared_borders,
             use_shared_borders,
+            line_bgr=line_bgr,
+            line_thickness=line_thickness,
         )
 
         if draw_labels:
-            self._draw_labels(canvas, labels, palette, is_colored, region_colors)
+            self._draw_labels(canvas, labels, palette, is_colored, region_colors, line_bgr=line_bgr)
 
         return canvas
 
@@ -81,6 +89,8 @@ class PBNRenderer:
         region_colors: dict[int, int] | None,
         shared_borders: dict[int, list[LineString]] | None,
         use_shared_borders: bool,
+        line_bgr: tuple[int, int, int] = (0, 0, 0),
+        line_thickness: int = 1,
     ) -> None:
         """Fill regions and draw borders on the canvas."""
         num_colors = len(palette.hex_colors)
@@ -113,10 +123,10 @@ class PBNRenderer:
 
             # 2. Draw outlines or shared borders
             if mode == "outline" or (mode == "print_svg" and not use_print_shared):
-                cv2.polylines(canvas, [points], True, (0, 0, 0), 1)
+                cv2.polylines(canvas, [points], True, line_bgr, line_thickness)
                 for interior in polygon.interiors:
                     hole_pts = np.array(interior.coords, dtype=np.int32)
-                    cv2.polylines(canvas, [hole_pts], True, (0, 0, 0), 1)
+                    cv2.polylines(canvas, [hole_pts], True, line_bgr, line_thickness)
             elif is_colored:
                 cv2.polylines(canvas, [points], True, color, 1)
                 if use_shared_borders and shared_borders and region_id in shared_borders:
@@ -136,9 +146,9 @@ class PBNRenderer:
                     if canonical not in drawn_borders:
                         drawn_borders.add(canonical)
                         border_pts = np.array(border.coords, dtype=np.int32)
-                        cv2.polylines(canvas, [border_pts], False, (0, 0, 0), 1)
+                        cv2.polylines(canvas, [border_pts], False, line_bgr, line_thickness)
             h, w = canvas.shape[:2]
-            cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (0, 0, 0), 1)
+            cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), line_bgr, line_thickness)
 
     def _draw_labels(
         self,
@@ -147,6 +157,7 @@ class PBNRenderer:
         palette: ColorPalette,
         is_colored: bool,
         region_colors: dict[int, int] | None,
+        line_bgr: tuple[int, int, int] = (0, 0, 0),
     ) -> None:
         """Draw text labels centered on their target positions."""
         for region_id, point in labels.positions.items():
@@ -156,7 +167,7 @@ class PBNRenderer:
 
                 # fontScale is roughly font_size / 24.0
                 font_scale = font_size / 24.0
-                text_color = (0, 0, 0)
+                text_color = (0, 0, 0) if is_colored else line_bgr
 
                 # Determine the paint number for this region
                 if region_colors and region_id in region_colors:

@@ -4,8 +4,36 @@ Printable palette chart renderer for Paint-by-Numbers templates.
 
 import cv2
 import numpy as np
+from shapely.geometry import Polygon
 
 from .models import ColorPalette
+
+
+def compute_color_coverage(
+    regions: dict[int, Polygon],
+    region_colors: dict[int, int] | None,
+    color_count: int,
+) -> list[float]:
+    """Compute area percentage [0.0..100.0] for each palette color index."""
+    if color_count <= 0:
+        return []
+    areas = [0.0] * color_count
+    if not regions or not region_colors:
+        return areas
+    total_area = 0.0
+    for rid, poly in regions.items():
+        if poly is None or poly.is_empty:
+            continue
+        area = float(poly.area)
+        if area <= 0.0:
+            continue
+        cid = region_colors.get(rid)
+        if cid is not None and 0 <= cid < color_count:
+            areas[cid] += area
+            total_area += area
+    if total_area <= 0.0:
+        return [0.0] * color_count
+    return [(a / total_area) * 100.0 for a in areas]
 
 
 def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:
@@ -14,14 +42,19 @@ def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
-def render_palette_chart(palette: ColorPalette, width: int = 512) -> np.ndarray:
+def render_palette_chart(
+    palette: ColorPalette,
+    width: int = 512,
+    coverages: list[float] | None = None,
+) -> np.ndarray:
     """
     Render a clean, printable BGR palette key image showing each paint pot's
-    number, color swatch, hex code, and RGB values.
+    number, color swatch, hex code, RGB values, and optional area coverage %.
 
     Args:
         palette: ColorPalette with hex_colors and color_count
         width: Fixed chart width in pixels (default 512)
+        coverages: Optional list of area percentages [0.0..100.0] per color index
 
     Returns:
         BGR uint8 numpy array of shape (height, width, 3)
@@ -101,11 +134,26 @@ def render_palette_chart(palette: ColorPalette, width: int = 512) -> np.ndarray:
             info_text,
             (swatch_x0 + swatch_w + 18, y_mid + 6),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
+            0.50,
             (40, 40, 40),
             1,
             cv2.LINE_AA,
         )
+
+        # Optional right-aligned area coverage %
+        if coverages is not None and (idx - 1) < len(coverages):
+            pct_text = f"{coverages[idx - 1]:.1f}%"
+            (tw, _), _ = cv2.getTextSize(pct_text, cv2.FONT_HERSHEY_SIMPLEX, 0.50, 1)
+            cv2.putText(
+                canvas,
+                pct_text,
+                (max(swatch_x0 + swatch_w + 18, width - 16 - tw), y_mid + 6),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.50,
+                (70, 70, 70),
+                1,
+                cv2.LINE_AA,
+            )
 
         # Subtle row separator
         if idx < count:

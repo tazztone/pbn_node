@@ -12,7 +12,7 @@ import torch
 from comfy_api.latest import ComfyAPISync, io
 
 from .backend.models import PerceptionInputs, ProcessingParameters
-from .backend.palette_chart import render_palette_chart
+from .backend.palette_chart import compute_color_coverage, render_palette_chart
 from .pbn_pipeline import ImageProcessor
 from .pbn_renderer import PBNRenderer
 
@@ -427,6 +427,24 @@ class PaintByNumberNode(io.ComfyNode):
                     "Merges cheapest low-importance regions first."
                 ),
             ),
+            io.String.Input(
+                "print_line_color",
+                default="#888888",
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Hex color for outlines and numbers in outline/print_svg modes "
+                    "(light gray like #888888 lets pale paint cover lines easily)."
+                ),
+            ),
+            io.Float.Input(
+                "print_stroke_width",
+                default=0.8,
+                min=0.2,
+                max=5.0,
+                step=0.1,
+                advanced=True,
+                tooltip="(Advanced) Line width for outlines in outline/print_svg modes.",
+            ),
         ]
 
     @classmethod
@@ -497,6 +515,8 @@ class PaintByNumberNode(io.ComfyNode):
         smoothing_kernel_size=9,
         min_region_size=0,
         max_regions=0,
+        print_line_color="#888888",
+        print_stroke_width=0.8,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -518,6 +538,8 @@ class PaintByNumberNode(io.ComfyNode):
             smoothing_kernel_size=smoothing_kernel_size,
             min_region_size=min_region_size if min_region_size > 0 else None,
             max_regions=max_regions if max_regions > 0 else None,
+            print_line_color=print_line_color,
+            print_stroke_width=print_stroke_width,
         )
 
         # 2. Apply preset overrides via dataclasses.replace
@@ -689,13 +711,20 @@ class PaintByNumberNode(io.ComfyNode):
                 region_colors=result.region_colors,
                 shared_borders=result.shared_borders,
                 use_shared_borders=proc_params_i.use_shared_borders,
+                print_line_color=proc_params_i.print_line_color,
+                print_stroke_width=proc_params_i.print_stroke_width,
             )
 
         # Convert back to torch RGB
         result_rgb = cv2.cvtColor(result_bgr, cv2.COLOR_BGR2RGB)
         result_tensor = torch.from_numpy(result_rgb.astype(np.float32) / 255.0)
 
-        chart_bgr = render_palette_chart(result.color_palette)
+        coverages = compute_color_coverage(
+            result.cleaned_regions,
+            result.region_colors,
+            result.color_palette.color_count,
+        )
+        chart_bgr = render_palette_chart(result.color_palette, coverages=coverages)
         chart_rgb = cv2.cvtColor(chart_bgr, cv2.COLOR_BGR2RGB)
         chart_tensor = torch.from_numpy(chart_rgb.astype(np.float32) / 255.0)
 

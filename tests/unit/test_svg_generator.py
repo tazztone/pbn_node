@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from shapely.geometry import LineString, Point, Polygon
+
 from pbn_node.backend.models import ColorPalette, LabelData
 from pbn_node.backend.svg_generation.svg_generator import SVGGenerator
-from shapely.geometry import LineString, Point, Polygon
 
 
 @pytest.fixture
@@ -155,3 +156,22 @@ class TestSVGGenerator:
         # The shared border should be drawn separately in a group
         assert f'fill="none" stroke="{svg_generator.default_stroke_color}"' in svg
         assert "M 10.0,0.0 L 10.0,10.0" in svg
+
+    def test_generate_svg_custom_print_gray_and_coverages(self, svg_generator, mock_regions, mock_labels, mock_colors):
+        shared_borders = {1: [LineString([(10, 0), (10, 10)])], 2: [LineString([(10, 0), (10, 10)])]}
+        svg = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=mock_labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            shared_borders=shared_borders,
+            use_shared_borders=True,
+            print_mode=True,
+            stroke_color="#888888",
+            stroke_width=0.8,
+            coverages=[60.0, 40.0, 0.0],
+        )
+        assert 'fill="none" stroke="#888888" stroke-width="0.8"' in svg
+        assert 'fill="#888888" font-size="12">1</text>' in svg
+        assert "1: #ff0000 (60.0%)" in svg
+        assert "2: #00ff00 (40.0%)" in svg

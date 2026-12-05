@@ -286,3 +286,35 @@ class TestPaintByNumberNode:
                 out = PaintByNumberNode.execute(image=sample_image_tensor, num_colors=4, preset=pname)
                 assert out[0].shape == sample_image_tensor.shape
                 assert out[4].shape == sample_image_tensor.shape
+
+    def test_palette_coverage_and_print_gray_defaults(self, sample_image_tensor, temp_dir):
+        from shapely.geometry import Polygon
+
+        from pbn_node.backend.models import ColorPalette
+        from pbn_node.backend.palette_chart import compute_color_coverage, render_palette_chart
+
+        regions = {
+            1: Polygon([(0, 0), (10, 0), (10, 10), (0, 10)]),  # area 100
+            2: Polygon([(10, 0), (40, 0), (40, 10), (10, 10)]),  # area 300
+        }
+        cov = compute_color_coverage(regions, {1: 0, 2: 1}, color_count=2)
+        assert cov == pytest.approx([25.0, 75.0])
+        assert compute_color_coverage({}, {}, color_count=2) == [0.0, 0.0]
+
+        pal = ColorPalette(colors=np.zeros((2, 3), dtype=np.float32), hex_colors=["#ff0000", "#00ff00"], color_count=2)
+        chart_plain = render_palette_chart(pal, width=512)
+        chart_cov = render_palette_chart(pal, width=512, coverages=cov)
+        assert chart_cov.shape == chart_plain.shape
+        assert not np.array_equal(chart_plain, chart_cov)
+
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=sample_image_tensor,
+                num_colors=4,
+                output_mode="print_svg",
+                preset="fast",
+            )
+        svg_out = out[1]
+        assert 'stroke="#888888"' in svg_out
+        assert 'stroke-width="0.8"' in svg_out
+        assert "%)" in svg_out
