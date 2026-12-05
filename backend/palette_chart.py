@@ -127,8 +127,17 @@ def render_palette_chart(
         cv2.rectangle(canvas, (swatch_x0, sy0), (swatch_x0 + swatch_w, sy1), bgr, -1)
         cv2.rectangle(canvas, (swatch_x0, sy0), (swatch_x0 + swatch_w, sy1), (51, 51, 51), 1)
 
-        # Hex + RGB label
-        info_text = f"{hex_color.upper()}   RGB({r}, {g}, {b})"
+        # Paint name + Hex, or Hex + RGB label
+        paint_name = (
+            palette.names[idx - 1]
+            if (palette.names is not None and (idx - 1) < len(palette.names) and palette.names[idx - 1])
+            else None
+        )
+        if paint_name:
+            disp_name = paint_name if len(paint_name) <= 22 else f"{paint_name[:20]}.."
+            info_text = f"{disp_name}  {hex_color.upper()}"
+        else:
+            info_text = f"{hex_color.upper()}   RGB({r}, {g}, {b})"
         cv2.putText(
             canvas,
             info_text,

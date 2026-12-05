@@ -234,8 +234,10 @@ class SVGGenerator:
         comment_parts = ["  <!-- Color Palette:\n"]
 
         for i, hex_color in enumerate(colors.hex_colors, 1):
+            name = colors.names[i - 1] if (colors.names is not None and (i - 1) < len(colors.names)) else None
+            name_suffix = f" - {name}" if name else ""
             cov_suffix = f" ({coverages[i - 1]:.1f}%)" if (coverages is not None and (i - 1) < len(coverages)) else ""
-            comment_parts.append(f"    {i}: {hex_color}{cov_suffix}\n")
+            comment_parts.append(f"    {i}: {hex_color}{name_suffix}{cov_suffix}\n")
 
         comment_parts.append("  -->")
 

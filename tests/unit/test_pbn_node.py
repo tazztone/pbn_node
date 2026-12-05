@@ -318,3 +318,20 @@ class TestPaintByNumberNode:
         assert 'stroke="#888888"' in svg_out
         assert 'stroke-width="0.8"' in svg_out
         assert "%)" in svg_out
+
+    def test_custom_palette_end_to_end(self, sample_image_tensor, temp_dir):
+        from pbn_node.backend.utils.color import PAINT_PALETTE_PRESETS
+
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=sample_image_tensor,
+                num_colors=6,
+                custom_palette="acrylic_12",
+                preset="fast",
+            )
+        img_out, svg_out, count_out, chart_out, _ = out
+        assert img_out.shape == sample_image_tensor.shape
+        assert 1 <= count_out <= 6
+        assert chart_out.shape[2:] == (512, 3)
+        preset_names = {name for _, name in PAINT_PALETTE_PRESETS["acrylic_12"]}
+        assert any(name in svg_out for name in preset_names)

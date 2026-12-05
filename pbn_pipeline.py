@@ -15,7 +15,7 @@ from .backend.preprocessing.saliency import compute_spectral_residual_saliency
 from .backend.quantization.quantizer import ColorQuantizer
 from .backend.segmentation.segmenter import RegionSegmenter
 from .backend.svg_generation.svg_generator import SVGGenerator
-from .backend.utils.color import prune_and_sort_palette
+from .backend.utils.color import parse_custom_palette, prune_and_sort_palette
 from .backend.utils.filters import extract_segmentation_boundaries
 from .backend.vectorization.vectorizer import Vectorizer
 
@@ -248,7 +248,18 @@ class ImageProcessor:
                 perception = dataclasses.replace(perception, albedo=auto_albedo)
             p = dataclasses.replace(p, perception=perception)
 
-        quantized, palette = self.quantizer.quantize(input_for_quantization, p.num_colors, perception=p.perception)
+        if p.custom_palette.strip():
+            centers_lab, hex_colors, names = parse_custom_palette(p.custom_palette)
+            quantized, palette = self.quantizer.quantize_to_fixed_palette(
+                input_for_quantization,
+                centers_lab,
+                hex_colors,
+                names=names,
+                max_colors=p.num_colors,
+                perception=p.perception,
+            )
+        else:
+            quantized, palette = self.quantizer.quantize(input_for_quantization, p.num_colors, perception=p.perception)
         return quantized, palette, p
 
     def _stage_4_segmentation(

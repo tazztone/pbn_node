@@ -77,6 +77,7 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `min_region_size` | `0` | Minimum region area in pixels. `0` auto-scales to image resolution. |
 | `print_line_color` | `#888888` | Hex color for outlines and numbers in `outline` / `print_svg` modes (light gray lets pale paint cover lines easily). |
 | `print_stroke_width` | `0.8` | Stroke width for outlines in `outline` / `print_svg` modes, `0.2`–`5.0`. |
+| `custom_palette` | `""` | Optional fixed physical paint set (`acrylic_12`, `acrylic_24`, JSON, or `#RRGGBB, Name` lines) snapped via CIEDE2000. |
 
 ### Presets
 
@@ -192,7 +193,9 @@ instead.
 5. **Assignment and merge.** Pixels are assigned through a unique-LAB lookup
    table using CIEDE2000 (or squared LAB distance when disabled). Close palette
    pairs are merged iteratively while the minimum pair is below
-   `ciede2000_merge_thresh`.
+   `ciede2000_merge_thresh`. When `custom_palette` is supplied, K-means is
+   bypassed and pixels snap directly to the physical paint set via CIEDE2000
+   (optionally capped to `num_colors` by weighted usage).
 
 Stage 3 returns a `ColorPalette`, a quantized BGR image, and a 1-based color-id
 matrix cached on the quantizer for Stage 4.
@@ -275,7 +278,7 @@ the original image resolution. Raster and vector outputs evolve independently.
 
 `COLORED_PREVIEW` always uses `colored` with `draw_labels=False`.
 `PALETTE_CHART` is a fixed-width 512 px chart with one row per paint pot: number,
-swatch, hex, RGB values, and area coverage percentage.
+swatch, hex, RGB values (or paint name when `custom_palette` is used), and area coverage percentage.
 
 ## ComfyUI integration
 

@@ -445,6 +445,17 @@ class PaintByNumberNode(io.ComfyNode):
                 advanced=True,
                 tooltip="(Advanced) Line width for outlines in outline/print_svg modes.",
             ),
+            io.String.Input(
+                "custom_palette",
+                default="",
+                multiline=True,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Snap colors to a fixed physical paint set via CIEDE2000. "
+                    "Supports presets ('acrylic_12', 'acrylic_24'), JSON, or lines like '#C8102E, Cadmium Red'. "
+                    "Leave empty for automatic K-means."
+                ),
+            ),
         ]
 
     @classmethod
@@ -517,6 +528,7 @@ class PaintByNumberNode(io.ComfyNode):
         max_regions=0,
         print_line_color="#888888",
         print_stroke_width=0.8,
+        custom_palette="",
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -540,6 +552,7 @@ class PaintByNumberNode(io.ComfyNode):
             max_regions=max_regions if max_regions > 0 else None,
             print_line_color=print_line_color,
             print_stroke_width=print_stroke_width,
+            custom_palette=custom_palette,
         )
 
         # 2. Apply preset overrides via dataclasses.replace

@@ -337,15 +337,8 @@ class ColorQuantizer:
         color_variance = (a_variance + b_variance) / 2
         return bool(color_variance < self.monochrome_variance_threshold)
 
-    def quantize(
-        self,
-        image: np.ndarray,
-        num_colors: int | None = None,
-        perception: PerceptionInputs | None = None,
-    ) -> tuple[np.ndarray, ColorPalette]:
-        """
-        Complete quantization pipeline with optional perception-stack inputs.
-        """
+    def _prepare_input_image(self, image: np.ndarray, perception: PerceptionInputs | None) -> np.ndarray:
+        """Blend image toward albedo/median near lineart edges when edge_influence > 0."""
         if perception and perception.lineart is not None and perception.edge_influence > 0:
             blend = perception.edge_influence
             h, w = image.shape[:2]
@@ -362,9 +355,84 @@ class ColorQuantizer:
                 lineart = cv2.resize(lineart, (w, h), interpolation=cv2.INTER_LINEAR)
             weight_map = lineart[..., np.newaxis] * blend
             input_image = image.astype(np.float32) * (1 - weight_map) + p_albedo.astype(np.float32) * weight_map
-            input_image = np.clip(input_image, 0, 255).astype(np.uint8)
-        else:
-            input_image = image
+            return np.clip(input_image, 0, 255).astype(np.uint8)
+        return image
+
+    def quantize_to_fixed_palette(
+        self,
+        image: np.ndarray,
+        centers_lab: np.ndarray,
+        hex_colors: list[str],
+        names: list[str | None] | None = None,
+        max_colors: int | None = None,
+        perception: PerceptionInputs | None = None,
+    ) -> tuple[np.ndarray, ColorPalette]:
+        """
+        Snap image pixels directly to a fixed physical paint palette via CIEDE2000
+        (or squared LAB distance when use_ciede2000=False).
+        """
+        input_image = self._prepare_input_image(image, perception)
+        h, w = input_image.shape[:2]
+        albedo = perception.albedo if perception else None
+        material_weight = perception.material_weight if perception else 0.5
+        detail_mask = perception.detail_mask if (perception is not None and perception.detail_strength > 0.0) else None
+        detail_strength = perception.detail_strength if (perception is not None and detail_mask is not None) else 0.0
+
+        lab_image = cv2.cvtColor(input_image, cv2.COLOR_BGR2LAB).astype(np.float32)
+        pixels = lab_image.reshape(-1, 3)
+        fit_pixels = self._blend_with_albedo(lab_image, albedo, material_weight) if albedo is not None else pixels
+
+        sel_lab = np.asarray(centers_lab, dtype=np.float32)
+        sel_hex = list(hex_colors)
+        sel_names = list(names) if names is not None else None
+
+        labels = self._assign_pixel_labels(fit_pixels, sel_lab)
+
+        if max_colors is not None and len(sel_lab) > max(self.min_k, max_colors):
+            keep_k = max(self.min_k, max_colors)
+            if detail_mask is not None and detail_strength > 0.0:
+                dm = detail_mask.astype(np.float32, copy=False)
+                if dm.shape[:2] != (h, w):
+                    dm = cv2.resize(dm, (w, h), interpolation=cv2.INTER_LINEAR)
+                pix_weights = 1.0 + 4.0 * float(detail_strength) * np.clip(dm.reshape(-1), 0.0, 1.0)
+                scores = np.bincount(labels, weights=pix_weights, minlength=len(sel_lab))
+            else:
+                scores = np.bincount(labels, minlength=len(sel_lab)).astype(np.float64)
+
+            nonzero = np.flatnonzero(scores > 0)
+            if len(nonzero) > keep_k:
+                top_order = nonzero[np.argsort(scores[nonzero])[::-1][:keep_k]]
+                keep_idx = sorted(int(i) for i in top_order)
+                sel_lab = sel_lab[keep_idx]
+                sel_hex = [sel_hex[i] for i in keep_idx]
+                if sel_names is not None:
+                    sel_names = [sel_names[i] for i in keep_idx]
+                labels = self._assign_pixel_labels(fit_pixels, sel_lab)
+
+        bgr_lut = np.array(
+            [[int(hx[5:7], 16), int(hx[3:5], 16), int(hx[1:3], 16)] for hx in sel_hex],
+            dtype=np.uint8,
+        )
+        quantized_image = bgr_lut[labels].reshape(h, w, 3)
+        self.last_color_id_matrix = (labels.reshape(h, w) + 1).astype(np.int32)
+        palette = ColorPalette(
+            colors=sel_lab,
+            hex_colors=sel_hex,
+            color_count=len(sel_hex),
+            names=sel_names,
+        )
+        return quantized_image, palette
+
+    def quantize(
+        self,
+        image: np.ndarray,
+        num_colors: int | None = None,
+        perception: PerceptionInputs | None = None,
+    ) -> tuple[np.ndarray, ColorPalette]:
+        """
+        Complete quantization pipeline with optional perception-stack inputs.
+        """
+        input_image = self._prepare_input_image(image, perception)
 
         if num_colors is not None:
             k = max(self.min_k, num_colors)

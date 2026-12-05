@@ -76,6 +76,7 @@ class ProcessingParameters:
     max_regions: int | None = None
     print_line_color: str = "#888888"
     print_stroke_width: float = 0.8
+    custom_palette: str = ""
 
     def __post_init__(self):
         # Validate simplification range
@@ -106,6 +107,7 @@ class ColorPalette:
     colors: np.ndarray  # LAB color values
     hex_colors: list[str]  # Hex representation for SVG
     color_count: int
+    names: list[str | None] | None = None
 
 
 @dataclass
