@@ -302,7 +302,8 @@ array at the original image resolution. It supports four output modes:
 | `print_svg` | Not rasterized — SVG is the primary output for this mode |
 
 The renderer is intentionally separate from `SVGGenerator` so that raster and
-vector outputs can evolve independently.
+vector outputs can evolve independently. `render()` also accepts `draw_labels=False`
+to produce the unnumbered `COLORED_PREVIEW` output alongside any `output_mode`.
 
 ---
 

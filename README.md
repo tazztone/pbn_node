@@ -80,6 +80,7 @@ The pipeline is fully decoupled: each stage (quantize → smooth → label → r
 | `SVG` | STRING | Raw SVG data (also previewed inline on the node) |
 | `COLOR_COUNT` | INT | Total unique colors in the final template |
 | `PALETTE_CHART` | IMAGE | Printable numbered paint swatch key with hex and RGB codes |
+| `COLORED_PREVIEW` | IMAGE | Clean colored rendering of final PBN regions without numbers |
 
 ## Installation
 

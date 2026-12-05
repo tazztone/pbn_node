@@ -362,6 +362,11 @@ class PaintByNumberNode(io.ComfyNode):
                 display_name="Palette Chart",
                 tooltip="Printable numbered paint swatch key with hex and RGB codes.",
             ),
+            io.Image.Output(
+                "COLORED_PREVIEW",
+                display_name="Colored Preview",
+                tooltip="Clean colored rendering of final PBN regions without numbers, for visual quality inspection.",
+            ),
         ]
 
     @classmethod
@@ -425,6 +430,7 @@ class PaintByNumberNode(io.ComfyNode):
         svg_contents = []
         color_counts = []
         palette_charts = []
+        colored_previews = []
 
         api = ComfyAPISync()
         processor = ImageProcessor()
@@ -447,16 +453,14 @@ class PaintByNumberNode(io.ComfyNode):
                 if segmentation is not None
                 else None
             )
-            depth_i = (
-                depth[min(i, depth.shape[0] - 1) : min(i, depth.shape[0] - 1) + 1] if depth is not None else None
-            )
+            depth_i = depth[min(i, depth.shape[0] - 1) : min(i, depth.shape[0] - 1) + 1] if depth is not None else None
             normals_i = (
                 normals[min(i, normals.shape[0] - 1) : min(i, normals.shape[0] - 1) + 1]
                 if normals is not None
                 else None
             )
 
-            result_tensor, svg_content, color_count, chart_tensor = cls._execute_single(
+            result_tensor, svg_content, color_count, chart_tensor, preview_tensor = cls._execute_single(
                 img_i,
                 lineart_i,
                 seg_i,
@@ -481,9 +485,11 @@ class PaintByNumberNode(io.ComfyNode):
             svg_contents.append(svg_content)
             color_counts.append(color_count)
             palette_charts.append(chart_tensor)
+            colored_previews.append(preview_tensor)
 
         # 5. Finalize outputs
         final_image = torch.stack(result_images, dim=0)
+        final_colored_preview = torch.stack(colored_previews, dim=0)
         # Pad palette charts vertically to max height across batch so torch.stack always succeeds
         max_chart_h = max(c.shape[0] for c in palette_charts)
         padded_charts = []
@@ -504,7 +510,7 @@ class PaintByNumberNode(io.ComfyNode):
         out_svg = svg_contents[0]
         out_colors = color_counts[0]
 
-        return io.NodeOutput(final_image, out_svg, out_colors, final_palette_chart, ui=ui_output)
+        return io.NodeOutput(final_image, out_svg, out_colors, final_palette_chart, final_colored_preview, ui=ui_output)
 
     @classmethod
     def _execute_single(
@@ -583,7 +589,22 @@ class PaintByNumberNode(io.ComfyNode):
         chart_rgb = cv2.cvtColor(chart_bgr, cv2.COLOR_BGR2RGB)
         chart_tensor = torch.from_numpy(chart_rgb.astype(np.float32) / 255.0)
 
-        return result_tensor, result.svg_content, result.color_palette.color_count, chart_tensor
+        preview_bgr = renderer.render(
+            result.cleaned_regions,
+            result.label_data,
+            result.color_palette,
+            w,
+            h,
+            mode="colored",
+            region_colors=result.region_colors,
+            shared_borders=result.shared_borders,
+            use_shared_borders=proc_params_i.use_shared_borders,
+            draw_labels=False,
+        )
+        preview_rgb = cv2.cvtColor(preview_bgr, cv2.COLOR_BGR2RGB)
+        preview_tensor = torch.from_numpy(preview_rgb.astype(np.float32) / 255.0)
+
+        return result_tensor, result.svg_content, result.color_palette.color_count, chart_tensor, preview_tensor
 
     @classmethod
     def _apply_preset(cls, params: ProcessingParameters, preset: str) -> ProcessingParameters:

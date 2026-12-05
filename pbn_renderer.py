@@ -25,6 +25,7 @@ class PBNRenderer:
         region_colors: dict[int, int] | None = None,
         shared_borders: dict[int, list[LineString]] | None = None,
         use_shared_borders: bool = True,
+        draw_labels: bool = True,
     ) -> np.ndarray:
         """
         Render PBN to numpy array.
@@ -37,6 +38,7 @@ class PBNRenderer:
             height: Image height
             mode: "colored" | "outline" | "print_svg"
             region_colors: Optional mapping of region ID to color index (0-based)
+            draw_labels: Whether to draw region number labels on top of regions
 
         Returns:
             Rendered image in BGR format
@@ -63,7 +65,8 @@ class PBNRenderer:
             use_shared_borders,
         )
 
-        self._draw_labels(canvas, labels, palette, is_colored, region_colors)
+        if draw_labels:
+            self._draw_labels(canvas, labels, palette, is_colored, region_colors)
 
         return canvas
 

@@ -3,11 +3,12 @@
 import cv2
 import numpy as np
 import pytest
+from shapely.geometry import Polygon
+
 from pbn_node.backend.models import RegionData
 from pbn_node.backend.segmentation.segmenter import RegionSegmenter
 from pbn_node.backend.utils.filters import GuidedFilterGuide, extract_segmentation_boundaries, guided_filter_gray
 from pbn_node.backend.vectorization.vectorizer import Vectorizer
-from shapely.geometry import Polygon
 
 
 @pytest.mark.unit
@@ -182,6 +183,7 @@ def test_depth_node_batch_broadcasting_and_invert(sample_image_tensor, tmp_path)
     from unittest.mock import patch
 
     import torch
+
     from pbn_node.pbn_node import PaintByNumberNode
 
     batch_img = torch.cat([sample_image_tensor, sample_image_tensor], dim=0)
@@ -197,8 +199,9 @@ def test_depth_node_batch_broadcasting_and_invert(sample_image_tensor, tmp_path)
             num_colors=4,
             preset="fast",
         )
-    img_out, svg_out, color_count, chart_out = out
+    img_out, svg_out, color_count, chart_out, preview_out = out
     assert img_out.shape == batch_img.shape
+    assert preview_out.shape == batch_img.shape
     assert isinstance(svg_out, str) and "<svg" in svg_out
     assert isinstance(color_count, int) and color_count >= 1
     assert chart_out.shape[0] == 2
@@ -274,6 +277,7 @@ def test_normals_end_to_end_node_execution(sample_image_tensor, tmp_path):
     from unittest.mock import patch
 
     import torch
+
     from pbn_node.pbn_node import PaintByNumberNode
 
     depth_t = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
@@ -293,8 +297,9 @@ def test_normals_end_to_end_node_execution(sample_image_tensor, tmp_path):
             num_colors=4,
             preset="balanced",
         )
-    img_out, svg_out, color_count, chart_out = out
+    img_out, svg_out, color_count, chart_out, preview_out = out
     assert img_out.shape == sample_image_tensor.shape
+    assert preview_out.shape == sample_image_tensor.shape
     assert isinstance(svg_out, str) and "<svg" in svg_out
     assert color_count >= 1
     assert chart_out.shape[0] == 1

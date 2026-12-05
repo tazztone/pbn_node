@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from shapely.geometry import Point, Polygon
+
 from pbn_node.backend.models import ColorPalette, LabelData
 from pbn_node.pbn_renderer import PBNRenderer
-from shapely.geometry import Point, Polygon
 
 
 class TestPBNRenderer:
@@ -125,3 +126,33 @@ class TestPBNRenderer:
 
         # Edge case: checking exact values
         assert PBNRenderer._hex_to_rgb("#123456") == (18, 52, 86)
+
+    def test_render_without_labels(self, renderer, monkeypatch):
+        called = False
+
+        def mock_put_text(*args, **kwargs):
+            nonlocal called
+            called = True
+
+        import cv2
+
+        monkeypatch.setattr(cv2, "putText", mock_put_text)
+
+        palette = ColorPalette(colors=np.zeros((1, 3)), hex_colors=["#000000"], color_count=1)
+        regions = {1: Polygon([(0, 0), (20, 0), (20, 20), (0, 20)])}
+        region_colors = {1: 0}
+        labels = LabelData(positions={1: Point(10, 10)}, font_sizes={1: 12}, skipped_regions=set())
+
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            20,
+            20,
+            mode="colored",
+            region_colors=region_colors,
+            draw_labels=False,
+        )
+
+        assert not called
+        assert np.all(canvas == 0)

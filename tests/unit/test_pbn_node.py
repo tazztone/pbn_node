@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+
 from pbn_node.pbn_node import PaintByNumberNode
 
 
@@ -120,8 +121,9 @@ class TestPaintByNumberNode:
                 preset="fast",
             )
 
-        img_out, svg_out, count_out, chart_out = out
+        img_out, svg_out, count_out, chart_out, preview_out = out
         assert img_out.shape == (2, 128, 128, 3)
+        assert preview_out.shape == (2, 128, 128, 3)
         assert isinstance(svg_out, str)
         assert isinstance(count_out, int)
         assert chart_out.shape[0] == 2
@@ -171,6 +173,7 @@ class TestPaintByNumberNode:
 
     def test_palette_chart_renderer_and_min_region_size_wiring(self, sample_image_tensor, temp_dir):
         import torch
+
         from pbn_node.backend.models import ColorPalette
         from pbn_node.backend.palette_chart import render_palette_chart
 
@@ -202,3 +205,54 @@ class TestPaintByNumberNode:
             )
         assert out[3].shape[0] == 2
         assert out[3].shape[2:] == (512, 3)
+
+    def test_colored_preview_output_has_no_labels(self, sample_image_tensor, temp_dir):
+        import torch
+        from shapely.geometry import Point, Polygon
+
+        from pbn_node.backend.models import ColorPalette, LabelData, SVGResult
+
+        poly = Polygon([(0, 0), (128, 0), (128, 128), (0, 128)])
+        mock_result = SVGResult(
+            svg_content="<svg></svg>",
+            color_palette=ColorPalette(colors=np.zeros((1, 3)), hex_colors=["#102030"], color_count=1),
+            processing_time=0.05,
+            region_count=1,
+            label_count=1,
+            cleaned_regions={1: poly},
+            label_data=LabelData(positions={1: Point(64, 64)}, font_sizes={1: 24}, skipped_regions=set()),
+            quantized=np.zeros((128, 128, 3), dtype=np.uint8),
+            region_colors={1: 0},
+        )
+
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            with patch("pbn_node.pbn_node.ImageProcessor") as mock_proc_cls:
+                mock_proc_cls.return_value.process_array.return_value = mock_result
+
+                out_colored = PaintByNumberNode.execute(
+                    image=sample_image_tensor,
+                    num_colors=4,
+                    output_mode="colored",
+                )
+                out_outline = PaintByNumberNode.execute(
+                    image=sample_image_tensor,
+                    num_colors=4,
+                    output_mode="outline",
+                )
+
+        img_colored, _, _, _, preview_colored = out_colored
+        img_outline, _, _, _, preview_outline = out_outline
+
+        assert preview_colored.shape == sample_image_tensor.shape
+        assert preview_colored.dtype == torch.float32
+        assert float(preview_colored.min()) >= 0.0
+        assert float(preview_colored.max()) <= 1.0
+
+        # Colored IMAGE has white label pixels over dark #102030 fill; COLORED_PREVIEW stays solid
+        assert not torch.equal(img_colored, preview_colored)
+        expected_rgb = torch.tensor([0x10 / 255.0, 0x20 / 255.0, 0x30 / 255.0], dtype=torch.float32)
+        assert torch.allclose(preview_colored[0, 64, 64], expected_rgb, atol=1e-3)
+
+        # Outline mode still produces clean colored regions on COLORED_PREVIEW
+        assert torch.equal(preview_colored, preview_outline)
+        assert not torch.equal(img_outline, preview_outline)

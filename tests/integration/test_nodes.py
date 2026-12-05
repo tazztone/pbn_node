@@ -1,5 +1,6 @@
 import pytest
 import torch
+
 from pbn_node.pbn_node import PaintByNumberNode
 
 
@@ -18,7 +19,7 @@ def test_pbn_node_execute(sample_image_tensor):
 
     # Verify outputs
     # io.NodeOutput is mocked as a tuple-like object in conftest
-    image_out, svg_out, count_out, chart_out = result
+    image_out, svg_out, count_out, chart_out, preview_out = result
 
     assert isinstance(image_out, torch.Tensor)
     assert image_out.shape == sample_image_tensor.shape
@@ -31,6 +32,8 @@ def test_pbn_node_execute(sample_image_tensor):
     assert chart_out.shape[0] == 1
     assert chart_out.shape[2] == 512
     assert chart_out.shape[3] == 3
+    assert isinstance(preview_out, torch.Tensor)
+    assert preview_out.shape == sample_image_tensor.shape
 
 
 @pytest.mark.integration
@@ -45,3 +48,5 @@ def test_pbn_node_output_modes(sample_image_tensor):
             output_mode=mode,
         )
         assert result[0] is not None
+        assert result[4] is not None
+        assert result[4].shape == sample_image_tensor.shape
