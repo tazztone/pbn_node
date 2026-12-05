@@ -118,3 +118,25 @@ def test_extract_polygons_exception_handling(mock_polygon):
     # Since the contour failed to become a Polygon, we should get no regions
     assert len(regions) == 0
     # updated_colors will still contain the original region_colors setup
+
+
+@pytest.mark.unit
+def test_thin_diagonal_cleanup_removes_thin_sliver_and_preserves_thick_and_vetoed():
+    """DT thin-component cleanup removes 45-degree thin slivers while sparing thick bands and strong edges."""
+    mat = np.ones((80, 80), dtype=np.int32)
+    # Thin 45-degree diagonal stripe of color 2 (thickness 2 -> escapes H/V min_width=5? DT catches it)
+    cv2.line(mat, (5, 5), (45, 45), 2, thickness=2)
+    # Thick 45-degree diagonal band of color 3 (thickness 9 -> must survive)
+    cv2.line(mat, (30, 5), (75, 50), 3, thickness=9)
+
+    seg = RegionSegmenter(min_region_width=5)
+    cleaned = seg._thin_region_cleanup(mat, min_width=5)
+    assert not np.any(cleaned == 2), "Thin diagonal sliver should be merged into neighbor"
+    assert np.any(cleaned == 3), "Thick diagonal band should be preserved"
+
+    # Strong edge barrier vetoes removal of the thin diagonal stripe
+    edge_map = np.zeros((80, 80), dtype=np.float32)
+    edge_map[mat == 2] = 0.95
+    seg_veto = RegionSegmenter(min_region_width=5, edge_weight_map=edge_map, lineart_strength=0.8)
+    cleaned_veto = seg_veto._thin_region_cleanup(mat, min_width=5)
+    assert np.any(cleaned_veto == 2), "Strong edge barrier should protect thin diagonal feature"

@@ -217,8 +217,9 @@ matrix cached on the quantizer for Stage 4.
   filter (image + depth). Lineart/depth/normal barriers attenuate the vote and
   preserve original labels at strong edges. With a segmentation mask (≤128
   classes), each class is smoothed in isolation.
-- **Thin cleanup.** Horizontal and vertical scanline passes merge ribbons
-  narrower than `min_region_width`, unless a strong barrier vetoes the merge.
+- **Thin cleanup.** Horizontal and vertical scanline passes plus a
+  distance-transform diagonal-sliver pass merge thin ribbons narrower than
+  `min_region_width`, unless a strong barrier vetoes the merge.
 - **Small-region merge.** Components below `min_region_size` (or the
   resolution-scaled default `max(10, H×W/50000)`) are folded into the neighbor
   with the lowest edge cost, including segmentation mismatch and depth

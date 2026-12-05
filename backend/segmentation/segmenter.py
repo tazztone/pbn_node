@@ -178,6 +178,121 @@ class RegionSegmenter:
                         elif end < h - 1:
                             col[start : end + 1] = col[end + 1]
 
+        if min_width >= 3:
+            cleaned = self._thin_diagonal_cleanup(cleaned, min_width, color_dist_matrix=color_dist_matrix)
+
+        return cleaned
+
+    def _thin_diagonal_cleanup(
+        self, mat: np.ndarray, min_width: int, color_dist_matrix: np.ndarray | None = None
+    ) -> np.ndarray:
+        """
+        Distance-transform pass to merge thin diagonal/curved components whose
+        inscribed width is below min_width (complementing H/V scanlines).
+        """
+        h, w = mat.shape
+        if h < 3 or w < 3:
+            return mat
+
+        cleaned = mat.copy()
+        veto_threshold = max(0.1, 0.8 - (self.lineart_strength * 0.7))
+        n_c = color_dist_matrix.shape[0] if color_dist_matrix is not None else 0
+        max_comp_area = (h * w) // 4
+        cross_kernel = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.uint8)
+
+        for color_id in np.unique(cleaned):
+            cid = int(color_id)
+            if cid <= 0:
+                continue
+            color_mask = (cleaned == cid).astype(np.uint8)
+            num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(color_mask, connectivity=4)
+            if num_labels <= 1:
+                continue
+
+            for comp_id in range(1, num_labels):
+                area = int(stats[comp_id, cv2.CC_STAT_AREA])
+                if area == 0 or area > max_comp_area:
+                    continue
+
+                x0 = int(stats[comp_id, cv2.CC_STAT_LEFT])
+                y0 = int(stats[comp_id, cv2.CC_STAT_TOP])
+                bw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
+                bh = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+
+                comp_local = (labels[y0 : y0 + bh, x0 : x0 + bw] == comp_id).astype(np.uint8)
+                padded = np.zeros((bh + 2, bw + 2), dtype=np.uint8)
+                padded[1:-1, 1:-1] = comp_local
+                dt = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
+                max_r = float(dt.max())
+                est_width = 2.0 * max_r - 1.0
+
+                eff_min_w = float(min_width)
+                if self.detail_mask is not None and self.detail_strength > 0.0:
+                    sub_dm = self.detail_mask[y0 : y0 + bh, x0 : x0 + bw]
+                    imp = float(np.mean(sub_dm[comp_local > 0])) * self.detail_strength
+                    eff_min_w = float(max(2, int(round(min_width * (1.0 - 0.65 * imp)))))
+
+                if est_width >= eff_min_w:
+                    continue
+
+                if self.edge_weight_map is not None:
+                    sub_edge = self.edge_weight_map[y0 : y0 + bh, x0 : x0 + bw]
+                    if float(np.max(sub_edge[comp_local > 0])) > veto_threshold:
+                        continue
+
+                # Find 4-connected exterior neighbors inside an image-clamped 1px-padded bbox
+                px0 = max(0, x0 - 1)
+                py0 = max(0, y0 - 1)
+                px1 = min(w, x0 + bw + 1)
+                py1 = min(h, y0 + bh + 1)
+                sub_comp = (labels[py0:py1, px0:px1] == comp_id).astype(np.uint8)
+                ring = (cv2.dilate(sub_comp, cross_kernel, iterations=1) > 0) & (sub_comp == 0)
+                if not np.any(ring):
+                    continue
+
+                sub_colors = cleaned[py0:py1, px0:px1]
+                ring_mask = ring & (sub_colors != cid) & (sub_colors > 0)
+                if not np.any(ring_mask):
+                    continue
+
+                if self.segmentation_mask is not None:
+                    sub_seg = self.segmentation_mask[py0:py1, px0:px1]
+                    comp_segs, seg_cnts = np.unique(sub_seg[sub_comp > 0], return_counts=True)
+                    if comp_segs.size > 0:
+                        maj_seg = comp_segs[int(np.argmax(seg_cnts))]
+                        same_seg_ring = ring_mask & (sub_seg == maj_seg)
+                        if np.any(same_seg_ring):
+                            ring_mask = same_seg_ring
+
+                nb_colors = sub_colors[ring_mask]
+                uniq_nb, nb_cnts = np.unique(nb_colors, return_counts=True)
+                if uniq_nb.size == 0:
+                    continue
+
+                sub_edge_pad = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
+                best_nb = int(uniq_nb[0])
+                best_cost = float("inf")
+                best_cnt = -1
+                for nb_val, cnt in zip(uniq_nb.tolist(), nb_cnts.tolist(), strict=True):
+                    c_nb = int(nb_val)
+                    d_col = (
+                        float(color_dist_matrix[cid, c_nb])
+                        if (color_dist_matrix is not None and 0 <= cid < n_c and 0 <= c_nb < n_c)
+                        else 0.0
+                    )
+                    edge_pen = (
+                        40.0 * float(np.mean(sub_edge_pad[ring_mask & (sub_colors == c_nb)]))
+                        if sub_edge_pad is not None
+                        else 0.0
+                    )
+                    cost = d_col + edge_pen
+                    if cost < best_cost or (cost == best_cost and cnt > best_cnt):
+                        best_cost = cost
+                        best_nb = c_nb
+                        best_cnt = int(cnt)
+
+                cleaned[y0 : y0 + bh, x0 : x0 + bw][comp_local > 0] = best_nb
+
         return cleaned
 
     def _create_color_id_matrix(self, quantized: np.ndarray, colors: np.ndarray) -> np.ndarray:
