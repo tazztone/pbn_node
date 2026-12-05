@@ -270,6 +270,7 @@ class ImageProcessor:
         self.segmenter.lineart_strength = edge_strength
         self.segmenter.smoothing_kernel_size = p.smoothing_kernel_size
         self.segmenter.min_region_size = p.min_region_size
+        self.segmenter.max_regions = p.max_regions
         self.segmenter.guide_map = guide_map
         self.segmenter.segmentation_mask = segmentation_mask
         self.segmenter.depth_map = depth_map

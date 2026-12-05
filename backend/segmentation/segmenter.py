@@ -2,6 +2,8 @@
 Region segmentation module implementing direct color segmentation and shared border segmentation.
 """
 
+import heapq
+
 import cv2
 import networkx as nx
 import numpy as np
@@ -36,6 +38,7 @@ class RegionSegmenter:
         depth_strength: float = 0.0,
         detail_mask: np.ndarray | None = None,
         detail_strength: float = 0.0,
+        max_regions: int | None = None,
     ):
         """
         Initialize segmenter with configuration options.
@@ -57,15 +60,35 @@ class RegionSegmenter:
         self.depth_strength = depth_strength
         self.detail_mask = detail_mask
         self.detail_strength = detail_strength
+        self.max_regions = max_regions
 
-    def _thin_region_cleanup(self, mat: np.ndarray, min_width: int) -> np.ndarray:
+    def _compute_color_distance_matrix(self, colors: np.ndarray) -> np.ndarray:
+        """Precompute (K+1, K+1) pairwise color distance matrix for 1-indexed color IDs."""
+        k = len(colors)
+        dist_mat = np.zeros((k + 1, k + 1), dtype=np.float32)
+        if k <= 1:
+            return dist_mat
+        if self.use_ciede2000:
+            std = cv_to_std_lab(colors.astype(np.float32))
+            d = deltaE_ciede2000(std[:, np.newaxis, :], std[np.newaxis, :, :]).astype(np.float32)
+        else:
+            c = colors.astype(np.float32)
+            diff = c[:, np.newaxis, :] - c[np.newaxis, :, :]
+            d = np.sqrt(np.sum(diff**2, axis=2)).astype(np.float32)
+        dist_mat[1:, 1:] = d
+        return dist_mat
+
+    def _thin_region_cleanup(
+        self, mat: np.ndarray, min_width: int, color_dist_matrix: np.ndarray | None = None
+    ) -> np.ndarray:
         """
         Horizontal and vertical scanline pass to merge ribbon regions
-        below min_width with their dominant neighbor.
+        below min_width with their perceptually closest neighbor.
         """
         h, w = mat.shape
         cleaned = mat.copy()
         veto_threshold = max(0.1, 0.8 - (self.lineart_strength * 0.7))
+        n_c = color_dist_matrix.shape[0] if color_dist_matrix is not None else 0
 
         # Horizontal scanline
         if w > 1:
@@ -92,7 +115,21 @@ class RegionSegmenter:
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[y, start : end + 1]) > veto_threshold:
                                 continue
-                        if start > 0:
+                        if start > 0 and end < w - 1 and color_dist_matrix is not None:
+                            c_run = int(row[start])
+                            c_l = int(row[start - 1])
+                            c_r = int(row[end + 1])
+                            cost_l = (
+                                float(color_dist_matrix[c_run, c_l]) if (0 <= c_run < n_c and 0 <= c_l < n_c) else 0.0
+                            )
+                            cost_r = (
+                                float(color_dist_matrix[c_run, c_r]) if (0 <= c_run < n_c and 0 <= c_r < n_c) else 0.0
+                            )
+                            if self.edge_weight_map is not None:
+                                cost_l += 40.0 * float(self.edge_weight_map[y, start - 1])
+                                cost_r += 40.0 * float(self.edge_weight_map[y, end + 1])
+                            row[start : end + 1] = c_l if cost_l <= cost_r else c_r
+                        elif start > 0:
                             row[start : end + 1] = row[start - 1]
                         elif end < w - 1:
                             row[start : end + 1] = row[end + 1]
@@ -122,7 +159,21 @@ class RegionSegmenter:
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[start : end + 1, x]) > veto_threshold:
                                 continue
-                        if start > 0:
+                        if start > 0 and end < h - 1 and color_dist_matrix is not None:
+                            c_run = int(col[start])
+                            c_t = int(col[start - 1])
+                            c_b = int(col[end + 1])
+                            cost_t = (
+                                float(color_dist_matrix[c_run, c_t]) if (0 <= c_run < n_c and 0 <= c_t < n_c) else 0.0
+                            )
+                            cost_b = (
+                                float(color_dist_matrix[c_run, c_b]) if (0 <= c_run < n_c and 0 <= c_b < n_c) else 0.0
+                            )
+                            if self.edge_weight_map is not None:
+                                cost_t += 40.0 * float(self.edge_weight_map[start - 1, x])
+                                cost_b += 40.0 * float(self.edge_weight_map[end + 1, x])
+                            col[start : end + 1] = c_t if cost_t <= cost_b else c_b
+                        elif start > 0:
                             col[start : end + 1] = col[start - 1]
                         elif end < h - 1:
                             col[start : end + 1] = col[end + 1]
@@ -273,107 +324,255 @@ class RegionSegmenter:
 
         return smoothed
 
-    def _get_regions_pbnify(self, mat: np.ndarray) -> tuple[np.ndarray, dict[int, int]]:
+    def _get_regions_pbnify(
+        self, mat: np.ndarray, color_dist_matrix: np.ndarray | None = None
+    ) -> tuple[np.ndarray, dict[int, int]]:
         """
-        Finds connected regions and merges small components (< min_region_size)
-        into their weakest-edge neighbor using C++ connectedComponentsWithStats.
+        Finds connected regions and merges small components (and optional max_regions excess)
+        using a color- and importance-weighted Region Adjacency Graph (RAG) priority queue.
         """
         mat = mat.copy()
         h, w = mat.shape
-        # Scale min_region_size to image resolution: 0.002% of pixels, min 10
         if self.min_region_size is not None:
             min_region_size = self.min_region_size
         else:
             min_region_size = max(10, (h * w) // 50000)
 
-        # Pass 1: Merge small regions in the raster matrix using connectedComponentsWithStats
         veto_threshold = max(0.2, 0.9 - (self.lineart_strength * 0.8))
+        seg_mask = self.segmentation_mask
+        split_by_seg = seg_mask is not None and len(np.unique(seg_mask)) <= 128
+
+        # Pass 1a: Label all initial 4-connected components
+        comp_map = np.zeros((h, w), dtype=np.int32)
+        comp_color_list: list[int] = [0]
+        comp_area_list: list[int] = [0]
+        comp_seg_list: list[int] = [0]
+        next_c = 1
+
         for color_id in np.unique(mat):
-            mask = (mat == color_id).astype(np.uint8)
-            num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
-            for comp_id in range(1, num_labels):
-                area = int(stats[comp_id, cv2.CC_STAT_AREA])
-                if area >= min_region_size:
-                    continue
+            cid = int(color_id)
+            if cid == 0:
+                continue
+            color_mask = mat == cid
+            if split_by_seg and seg_mask is not None:
+                for seg_id in np.unique(seg_mask[color_mask]):
+                    mask = (color_mask & (seg_mask == seg_id)).astype(np.uint8)
+                    num_l, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+                    for i in range(1, num_l):
+                        comp_map[labels == i] = next_c
+                        comp_color_list.append(cid)
+                        comp_area_list.append(int(stats[i, cv2.CC_STAT_AREA]))
+                        comp_seg_list.append(int(seg_id))
+                        next_c += 1
+            else:
+                mask = color_mask.astype(np.uint8)
+                num_l, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+                for i in range(1, num_l):
+                    comp_map[labels == i] = next_c
+                    comp_color_list.append(cid)
+                    comp_area_list.append(int(stats[i, cv2.CC_STAT_AREA]))
+                    comp_seg_list.append(0)
+                    next_c += 1
 
-                x0 = int(stats[comp_id, cv2.CC_STAT_LEFT])
-                y0 = int(stats[comp_id, cv2.CC_STAT_TOP])
-                bw = int(stats[comp_id, cv2.CC_STAT_WIDTH])
-                bh = int(stats[comp_id, cv2.CC_STAT_HEIGHT])
+        n_comps = next_c - 1
+        if n_comps > 1:
+            comp_area = np.array(comp_area_list, dtype=np.int64)
+            comp_color = np.array(comp_color_list, dtype=np.int32)
+            comp_seg = np.array(comp_seg_list, dtype=np.int32)
 
-                px0 = max(0, x0 - 1)
-                py0 = max(0, y0 - 1)
-                px1 = min(w, x0 + bw + 1)
-                py1 = min(h, y0 + bh + 1)
-
-                sub_labels = labels[py0:py1, px0:px1]
-                sub_mat = mat[py0:py1, px0:px1]
-                comp_mask = sub_labels == comp_id
-
-                if self.detail_mask is not None and self.detail_strength > 0.0:
-                    comp_imp = float(np.mean(self.detail_mask[py0:py1, px0:px1][comp_mask])) * self.detail_strength
-                    eff_min_size = max(4, int(round(min_region_size * (1.0 - 0.75 * comp_imp))))
-                    if area >= eff_min_size:
-                        continue
-                sub_edge = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
-                sub_seg = self.segmentation_mask[py0:py1, px0:px1] if self.segmentation_mask is not None else None
-                comp_seg = int(sub_seg[comp_mask][0]) if sub_seg is not None else None
-                sub_depth = (
-                    self.depth_map[py0:py1, px0:px1]
-                    if (self.depth_map is not None and self.depth_strength > 0.0)
-                    else None
+            if self.detail_mask is not None and self.detail_strength > 0.0:
+                imp_sums = np.bincount(
+                    comp_map.ravel(),
+                    weights=(self.detail_mask * self.detail_strength).ravel(),
+                    minlength=next_c,
                 )
-                comp_depth = float(np.mean(sub_depth[comp_mask])) if sub_depth is not None else None
+                comp_imp = (imp_sums / np.maximum(comp_area, 1)).astype(np.float32)
+            else:
+                comp_imp = np.zeros(next_c, dtype=np.float32)
 
-                neighbor_min_edge: dict[int, float] = {}
-                neighbor_counts: dict[int, int] = {}
+            has_depth = self.depth_map is not None and self.depth_strength > 0.0
+            if has_depth and self.depth_map is not None:
+                d_sums = np.bincount(comp_map.ravel(), weights=self.depth_map.ravel(), minlength=next_c)
+                comp_depth = (d_sums / np.maximum(comp_area, 1)).astype(np.float32)
+            else:
+                comp_depth = np.zeros(next_c, dtype=np.float32)
 
-                # Check 4-connected neighbors via vectorized slices on the tiny padded bbox
-                for src_slice, dst_slice in (
-                    ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
-                    ((slice(1, None), slice(None)), (slice(None, -1), slice(None))),
-                    ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
-                    ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
-                ):
-                    m_src = comp_mask[src_slice]
-                    nb_vals = sub_mat[dst_slice]
-                    boundary = m_src & (nb_vals != color_id)
-                    if not np.any(boundary):
-                        continue
-                    b_vals = nb_vals[boundary]
-                    if sub_edge is not None or sub_seg is not None or sub_depth is not None:
-                        if sub_edge is not None:
-                            b_edges = np.maximum(sub_edge[src_slice][boundary], sub_edge[dst_slice][boundary]).astype(
-                                np.float32, copy=False
-                            )
+            # Build RAG adjacency via vectorized 4-connected boundary scan
+            adj: dict[int, dict[int, list[float]]] = {c: {} for c in range(1, next_c)}
+            for s1, s2 in (
+                ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
+                ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+            ):
+                u_arr = comp_map[s1]
+                v_arr = comp_map[s2]
+                diff = (u_arr != v_arr) & (u_arr > 0) & (v_arr > 0)
+                if not np.any(diff):
+                    continue
+                us = u_arr[diff]
+                vs = v_arr[diff]
+                if self.edge_weight_map is not None:
+                    es = np.maximum(self.edge_weight_map[s1][diff], self.edge_weight_map[s2][diff]).astype(
+                        np.float32, copy=False
+                    )
+                    for u_val, v_val, e_val in zip(us.tolist(), vs.tolist(), es.tolist(), strict=True):
+                        rec = adj[u_val].get(v_val)
+                        if rec is None:
+                            adj[u_val][v_val] = [1.0, e_val]
+                            adj[v_val][u_val] = [1.0, e_val]
                         else:
-                            b_edges = np.zeros(b_vals.shape, dtype=np.float32)
-                        if sub_seg is not None and comp_seg is not None:
-                            nb_segs = sub_seg[dst_slice][boundary]
-                            b_edges = b_edges + (nb_segs != comp_seg).astype(np.float32)
-                        if sub_depth is not None and comp_depth is not None:
-                            nb_depths = sub_depth[dst_slice][boundary]
-                            b_edges = b_edges + (
-                                np.abs(nb_depths - comp_depth) * float(self.depth_strength) * 2.0
-                            ).astype(np.float32)
-                        for nv, ev in zip(b_vals, b_edges, strict=True):
-                            nvi = int(nv)
-                            evf = float(ev)
-                            neighbor_counts[nvi] = neighbor_counts.get(nvi, 0) + 1
-                            if nvi not in neighbor_min_edge or evf < neighbor_min_edge[nvi]:
-                                neighbor_min_edge[nvi] = evf
-                    else:
-                        uniq_nb, cnts = np.unique(b_vals, return_counts=True)
-                        for nv, cnt in zip(uniq_nb, cnts, strict=True):
-                            nvi = int(nv)
-                            neighbor_counts[nvi] = neighbor_counts.get(nvi, 0) + int(cnt)
-                            neighbor_min_edge.setdefault(nvi, 0.0)
+                            rec[0] += 1.0
+                            if e_val < rec[1]:
+                                rec[1] = e_val
+                            adj[v_val][u_val] = rec
+                else:
+                    pairs = np.column_stack((np.minimum(us, vs), np.maximum(us, vs)))
+                    uniq_pairs, cnts = np.unique(pairs, axis=0, return_counts=True)
+                    for (u_val, v_val), cnt in zip(uniq_pairs.tolist(), cnts.tolist(), strict=True):
+                        rec = adj[u_val].get(v_val)
+                        if rec is None:
+                            r_new = [float(cnt), 0.0]
+                            adj[u_val][v_val] = r_new
+                            adj[v_val][u_val] = r_new
+                        else:
+                            rec[0] += float(cnt)
 
-                if neighbor_min_edge:
-                    best_neighbor = min(neighbor_min_edge, key=lambda k: (neighbor_min_edge[k], -neighbor_counts[k]))
-                    if area > 10 and neighbor_min_edge[best_neighbor] > veto_threshold:
+            parent = list(range(next_c))
+            alive = [False] + [True] * n_comps
+            n_c = color_dist_matrix.shape[0] if color_dist_matrix is not None else 0
+
+            def _find(x: int) -> int:
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            def _eff_min_size(u: int) -> int:
+                imp_u = float(comp_imp[u])
+                if imp_u > 0.0:
+                    return max(4, int(round(min_region_size * (1.0 - 0.75 * imp_u))))
+                return min_region_size
+
+            def _merge_cost(u: int, v: int, min_edge: float) -> float:
+                cu = int(comp_color[u])
+                cv = int(comp_color[v])
+                if color_dist_matrix is not None and 0 <= cu < n_c and 0 <= cv < n_c:
+                    d_col = float(color_dist_matrix[cu, cv])
+                else:
+                    d_col = 10.0
+                seg_pen = 200.0 if (split_by_seg and comp_seg[u] != comp_seg[v]) else 0.0
+                depth_pen = (
+                    40.0 * float(self.depth_strength) * abs(float(comp_depth[u]) - float(comp_depth[v]))
+                    if has_depth
+                    else 0.0
+                )
+                imp_mult = 1.0 + 4.0 * float(comp_imp[u])
+                return float(comp_area[u]) * imp_mult * (d_col + 2.0 + 40.0 * min_edge + seg_pen + depth_pen)
+
+            def _best_neighbor(u: int, allow_vetoed: bool = False) -> tuple[float, int] | None:
+                best_cost = float("inf")
+                best_v = -1
+                best_border = -1.0
+                area_u = int(comp_area[u])
+                for v, (b_len, min_e) in adj[u].items():
+                    if not alive[v]:
                         continue
-                    sub_mat[comp_mask] = best_neighbor
+                    if not allow_vetoed and area_u > 10 and min_e > veto_threshold:
+                        continue
+                    c = _merge_cost(u, v, min_e)
+                    if c < best_cost or (c == best_cost and b_len > best_border):
+                        best_cost = c
+                        best_v = v
+                        best_border = b_len
+                if best_v < 0:
+                    return None
+                return (best_cost, best_v)
+
+            def _absorb(u: int, v: int) -> None:
+                alive[u] = False
+                parent[u] = v
+                a_u = int(comp_area[u])
+                a_v = int(comp_area[v])
+                tot = a_u + a_v
+                comp_imp[v] = (comp_imp[u] * a_u + comp_imp[v] * a_v) / max(tot, 1)
+                if has_depth:
+                    comp_depth[v] = (comp_depth[u] * a_u + comp_depth[v] * a_v) / max(tot, 1)
+                comp_area[v] = tot
+                adj[v].pop(u, None)
+                for nb, rec in adj[u].items():
+                    if nb == v or not alive[nb]:
+                        continue
+                    adj[nb].pop(u, None)
+                    existing = adj[v].get(nb)
+                    if existing is None:
+                        new_rec = [rec[0], rec[1]]
+                        adj[v][nb] = new_rec
+                        adj[nb][v] = new_rec
+                    else:
+                        existing[0] += rec[0]
+                        if rec[1] < existing[1]:
+                            existing[1] = rec[1]
+                        adj[nb][v] = existing
+                adj[u].clear()
+
+            # Pass 1b: Priority-queue merge of sub-threshold specks
+            heap: list[tuple[float, int, int]] = []
+            for u in range(1, next_c):
+                if int(comp_area[u]) < _eff_min_size(u):
+                    bn = _best_neighbor(u, allow_vetoed=False)
+                    if bn is not None:
+                        heapq.heappush(heap, (bn[0], u, bn[1]))
+
+            active_count = n_comps
+            while heap:
+                _cost, u, v = heapq.heappop(heap)
+                if not alive[u] or int(comp_area[u]) >= _eff_min_size(u):
+                    continue
+                v = _find(v)
+                if not alive[v] or u == v:
+                    bn = _best_neighbor(u, allow_vetoed=False)
+                    if bn is not None:
+                        heapq.heappush(heap, (bn[0], u, bn[1]))
+                    continue
+                _absorb(u, v)
+                active_count -= 1
+                if int(comp_area[v]) < _eff_min_size(v):
+                    bn = _best_neighbor(v, allow_vetoed=False)
+                    if bn is not None:
+                        heapq.heappush(heap, (bn[0], v, bn[1]))
+
+            # Pass 1c: Optional max_regions cap (merges cheapest low-importance regions first)
+            if self.max_regions is not None and self.max_regions > 0 and active_count > self.max_regions:
+                for allow_v in (False, True):
+                    if active_count <= self.max_regions:
+                        break
+                    cap_heap: list[tuple[float, int, int]] = []
+                    for u in range(1, next_c):
+                        if alive[u]:
+                            bn = _best_neighbor(u, allow_vetoed=allow_v)
+                            if bn is not None:
+                                heapq.heappush(cap_heap, (bn[0], u, bn[1]))
+                    while cap_heap and active_count > self.max_regions:
+                        _cost, u, v = heapq.heappop(cap_heap)
+                        if not alive[u]:
+                            continue
+                        v = _find(v)
+                        if not alive[v] or u == v:
+                            bn = _best_neighbor(u, allow_vetoed=allow_v)
+                            if bn is not None:
+                                heapq.heappush(cap_heap, (bn[0], u, bn[1]))
+                            continue
+                        _absorb(u, v)
+                        active_count -= 1
+                        if active_count > self.max_regions:
+                            bn = _best_neighbor(v, allow_vetoed=allow_v)
+                            if bn is not None:
+                                heapq.heappush(cap_heap, (bn[0], v, bn[1]))
+
+            # Remap comp_map back to color ID matrix in one vectorized LUT pass
+            root_colors = np.zeros(next_c, dtype=np.int32)
+            for c in range(1, next_c):
+                root_colors[c] = comp_color[_find(c)]
+            mat = root_colors[comp_map]
 
         # Pass 2: Assign unique region IDs using connectedComponents for 100% coverage
         regions_matrix = np.zeros((h, w), dtype=np.int32)
@@ -653,10 +852,11 @@ class RegionSegmenter:
             color_ids = color_id_matrix.astype(np.int32, copy=False)
         else:
             color_ids = self._create_color_id_matrix(quantized, colors)
+        color_dist_matrix = self._compute_color_distance_matrix(colors)
         smoothed = self._smooth_pbnify_vectorized(color_ids)
         if self.use_thin_cleanup and self.min_region_width > 1:
-            smoothed = self._thin_region_cleanup(smoothed, self.min_region_width)
-        segmented, initial_region_colors = self._get_regions_pbnify(smoothed)
+            smoothed = self._thin_region_cleanup(smoothed, self.min_region_width, color_dist_matrix=color_dist_matrix)
+        segmented, initial_region_colors = self._get_regions_pbnify(smoothed, color_dist_matrix=color_dist_matrix)
 
         # Extract polygons, splitting disjoint island regions
         regions, region_colors = self._extract_polygons(segmented, initial_region_colors)

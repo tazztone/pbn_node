@@ -1,0 +1,96 @@
+"""Unit tests for color-aware thin cleanup and importance-weighted RAG merging."""
+
+import numpy as np
+import pytest
+
+from pbn_node.backend.segmentation.segmenter import RegionSegmenter
+
+
+@pytest.mark.unit
+def test_thin_cleanup_merges_into_perceptually_closest_neighbor():
+    # Colors in OpenCV LAB: 1=dark hair (20,128,128), 2=skin shadow (175,140,145), 3=light skin (190,138,142)
+    colors = np.array(
+        [
+            [20.0, 128.0, 128.0],
+            [175.0, 140.0, 145.0],
+            [190.0, 138.0, 142.0],
+        ],
+        dtype=np.float32,
+    )
+    # Left half = dark hair (1), thin 3px strip = skin shadow (2), right half = light skin (3)
+    mat = np.ones((32, 40), dtype=np.int32)
+    mat[:, 15:18] = 2
+    mat[:, 18:] = 3
+
+    seg = RegionSegmenter(use_ciede2000=True, use_thin_cleanup=True, min_region_width=5)
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    cleaned = seg._thin_region_cleanup(mat, min_width=5, color_dist_matrix=dist_mat)
+
+    # Skin shadow strip must merge into light skin (3), NOT left dark hair (1)
+    assert np.all(cleaned[:, 15:18] == 3)
+
+
+@pytest.mark.unit
+def test_rag_merge_prefers_color_similar_neighbor_over_longer_border():
+    # Colors: 1=black hair (15,128,128), 2=skin speck (175,140,145), 3=cheek skin (190,138,142)
+    colors = np.array(
+        [
+            [15.0, 128.0, 128.0],
+            [175.0, 140.0, 145.0],
+            [190.0, 138.0, 142.0],
+        ],
+        dtype=np.float32,
+    )
+    # Speck (4x4 = 16px < min_region_size=30) touches hair (1) on 3 sides (12px border)
+    # and cheek skin (3) on only 1 side (4px border).
+    mat = np.ones((40, 40), dtype=np.int32)
+    mat[:, 24:] = 3
+    mat[18:22, 20:24] = 2
+
+    seg = RegionSegmenter(use_ciede2000=True, min_region_size=30)
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    segmented, region_colors = seg._get_regions_pbnify(mat, color_dist_matrix=dist_mat)
+
+    # Speck should merge into cheek skin (color_idx 2), NOT hair (color_idx 0)
+    speck_rid = int(segmented[19, 21])
+    assert region_colors[speck_rid] == 2
+
+
+@pytest.mark.unit
+def test_rag_max_regions_trims_background_before_detail_mask():
+    # 6 equal-size 10x10 squares (area=100) on a 64x64 background (color 1).
+    # Top row (y=6..16) has detail_mask=1; bottom row (y=40..50) has detail_mask=0.
+    colors = np.array(
+        [
+            [120.0, 128.0, 128.0],
+            [200.0, 140.0, 140.0],
+            [50.0, 110.0, 150.0],
+        ],
+        dtype=np.float32,
+    )
+    mat = np.ones((64, 64), dtype=np.int32)
+    for idx, x0 in enumerate((6, 26, 46)):
+        mat[6:16, x0 : x0 + 10] = 2 + (idx % 2)
+        mat[40:50, x0 : x0 + 10] = 2 + (idx % 2)
+
+    detail_mask = np.zeros((64, 64), dtype=np.float32)
+    detail_mask[:24, :] = 1.0
+
+    seg = RegionSegmenter(
+        use_ciede2000=False,
+        min_region_size=10,
+        max_regions=4,  # 1 background + 3 protected top-row squares
+        detail_mask=detail_mask,
+        detail_strength=1.0,
+    )
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    segmented, region_colors = seg._get_regions_pbnify(mat, color_dist_matrix=dist_mat)
+
+    unique_rids = np.unique(segmented)
+    assert len(unique_rids) <= 4
+    # All 3 protected top-row squares survive (not merged into background color_idx 0)
+    for x0 in (6, 26, 46):
+        assert region_colors[int(segmented[10, x0 + 5])] != 0
+    # Unprotected bottom-row squares were trimmed into background
+    for x0 in (6, 26, 46):
+        assert region_colors[int(segmented[45, x0 + 5])] == 0

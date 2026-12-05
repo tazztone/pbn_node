@@ -71,6 +71,7 @@ class ProcessingParameters:
     use_clahe: bool = False
     smoothing_kernel_size: int = 9
     min_region_size: int | None = None
+    max_regions: int | None = None
 
     def __post_init__(self):
         # Validate simplification range
@@ -82,6 +83,8 @@ class ProcessingParameters:
             raise ValueError("min_region_width must be between 2 and 20")
         if self.num_colors is not None and self.num_colors < 2:
             raise ValueError("num_colors must be at least 2 if provided")
+        if self.max_regions is not None and self.max_regions < 2:
+            raise ValueError("max_regions must be at least 2 if provided")
 
 
 @dataclass

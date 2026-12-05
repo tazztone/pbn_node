@@ -362,6 +362,18 @@ class PaintByNumberNode(io.ComfyNode):
                 advanced=True,
                 tooltip="(Advanced) Minimum region area in pixels. 0 = auto-scaled to image resolution.",
             ),
+            io.Int.Input(
+                "max_regions",
+                default=0,
+                min=0,
+                max=5000,
+                step=25,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Optional maximum region count target (0 = unlimited). "
+                    "Merges cheapest low-importance regions first."
+                ),
+            ),
         ]
 
     @classmethod
@@ -430,6 +442,7 @@ class PaintByNumberNode(io.ComfyNode):
         use_auto_albedo=False,
         smoothing_kernel_size=9,
         min_region_size=0,
+        max_regions=0,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -449,6 +462,7 @@ class PaintByNumberNode(io.ComfyNode):
             auto_saliency=auto_saliency,
             smoothing_kernel_size=smoothing_kernel_size,
             min_region_size=min_region_size if min_region_size > 0 else None,
+            max_regions=max_regions if max_regions > 0 else None,
         )
 
         # 2. Apply preset overrides via dataclasses.replace
