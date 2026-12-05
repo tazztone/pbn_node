@@ -149,7 +149,7 @@ def test_processing_parameters_numbers_density_validation():
 
 @pytest.mark.unit
 def test_processing_parameters_resolution_and_print_width_validation():
-    assert ProcessingParameters().max_processing_size == 1280
+    assert ProcessingParameters().max_processing_size == 1600
     assert ProcessingParameters(max_processing_size=0).max_processing_size == 0
     assert ProcessingParameters(max_processing_size=2048).max_processing_size == 2048
     with pytest.raises(ValueError, match="max_processing_size"):
@@ -187,3 +187,11 @@ def test_processing_parameters_chroma_weight_and_shadow_lift_validation():
         ProcessingParameters(colored_outline_opacity=-0.1)
     with pytest.raises(ValueError, match="colored_outline_opacity"):
         ProcessingParameters(colored_outline_opacity=1.1)
+
+    assert ProcessingParameters().use_bilateral is True
+    assert ProcessingParameters().contrast_merge_thresh == 0.0
+    assert ProcessingParameters(contrast_merge_thresh=22.0).contrast_merge_thresh == pytest.approx(22.0)
+    with pytest.raises(ValueError, match="contrast_merge_thresh"):
+        ProcessingParameters(contrast_merge_thresh=-1.0)
+    with pytest.raises(ValueError, match="contrast_merge_thresh"):
+        ProcessingParameters(contrast_merge_thresh=65.0)

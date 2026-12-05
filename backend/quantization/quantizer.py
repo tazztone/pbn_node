@@ -28,7 +28,7 @@ class ColorQuantizer:
     ):
         """Initialize quantizer with default parameters."""
         self.min_k = 2
-        self.max_k = 40
+        self.max_k = 48
         self.k_cap = 20
         self.max_iterations = 100
         self.monochrome_variance_threshold = 0.0002  # OpenCV LAB a,b std ~3.6/255

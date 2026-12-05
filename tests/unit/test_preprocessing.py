@@ -68,3 +68,12 @@ def test_auto_preprocess_preserves_flat_art_detail():
     err_std = float(np.mean(np.abs(out_std[20:44, 30:32].astype(np.float32) - 155.0)))
     err_auto = float(np.mean(np.abs(out_auto[20:44, 30:32].astype(np.float32) - 155.0)))
     assert err_auto < err_std
+
+
+def test_preprocess_use_bilateral_false_bypasses_blur():
+    prep = Preprocessor()
+    img = np.full((32, 32, 3), 200, dtype=np.uint8)
+    img[10:20, 15:17] = [30, 40, 50]
+    out = prep.preprocess(img, use_bilateral=False)
+    assert np.array_equal(out, img)
+    assert out is not img

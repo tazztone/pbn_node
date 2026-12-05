@@ -79,11 +79,13 @@ class ProcessingParameters:
     print_stroke_width: float = 0.8
     custom_palette: str = ""
     numbers_density: float = 1.0
-    max_processing_size: int = 1280
+    max_processing_size: int = 1600
     print_width_cm: float = 0.0
     chroma_weight: float = 1.25
     shadow_lift: float = 0.25
     colored_outline_opacity: float = 0.25
+    use_bilateral: bool = True
+    contrast_merge_thresh: float = 0.0
 
     def __post_init__(self):
         # Validate simplification range
@@ -117,6 +119,8 @@ class ProcessingParameters:
             raise ValueError("shadow_lift must be between 0.0 and 1.0")
         if not (0.0 <= self.colored_outline_opacity <= 1.0):
             raise ValueError("colored_outline_opacity must be between 0.0 and 1.0")
+        if not (0.0 <= self.contrast_merge_thresh <= 60.0):
+            raise ValueError("contrast_merge_thresh must be between 0.0 and 60.0")
 
 
 @dataclass

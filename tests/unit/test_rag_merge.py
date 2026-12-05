@@ -122,3 +122,37 @@ def test_rag_merges_unpaintable_thin_ribbon_by_inscribed_radius():
     assert region_colors[int(segmented[30, 28])] == 2
     # Wide block survived as color_idx 1
     assert region_colors[int(segmented[14, 14])] == 1
+
+
+@pytest.mark.unit
+def test_contrast_merge_gate_protects_high_contrast_feature_and_cleans_low_contrast():
+    # Colors in OpenCV LAB: 1=peach skin (190,140,148), 2=dark eye (25,128,128), 3=slight tan artifact (178,139,146)
+    colors = np.array(
+        [
+            [190.0, 140.0, 148.0],
+            [25.0, 128.0, 128.0],
+            [178.0, 139.0, 146.0],
+        ],
+        dtype=np.float32,
+    )
+    mat = np.ones((64, 64), dtype=np.int32)
+    mat[10:15, 10:15] = 2  # 25px high-contrast dark eye (DeltaE >> 22) -> must survive
+    mat[10:15, 40:45] = 3  # 25px low-contrast tan artifact (DeltaE < 10) -> must merge
+    mat[45:47, 45:47] = 2  # 4px tiny noise dot (< hard_floor=8) -> must merge despite high contrast
+
+    seg = RegionSegmenter(
+        use_ciede2000=True,
+        use_thin_cleanup=False,
+        smoothing_kernel_size=1,
+        min_region_size=80,
+        contrast_merge_thresh=22.0,
+    )
+    # smoothing_kernel_size=1 must bypass Stage 4 majority smoothing unchanged
+    assert np.array_equal(seg._smooth_pbnify_vectorized(mat), mat)
+
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    segmented, region_colors = seg._get_regions_pbnify(mat, color_dist_matrix=dist_mat)
+
+    assert region_colors[int(segmented[12, 12])] == 1  # dark eye preserved
+    assert region_colors[int(segmented[12, 42])] == 0  # low-contrast artifact merged into skin
+    assert region_colors[int(segmented[45, 45])] == 0  # tiny 4px noise merged into skin

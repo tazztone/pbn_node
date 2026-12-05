@@ -157,6 +157,7 @@ class ImageProcessor:
             detail_mask=detail_mask,
             detail_strength=detail_strength,
             auto_preprocess=p.auto_preprocess,
+            use_bilateral=p.use_bilateral,
         )
 
     def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):
@@ -305,6 +306,7 @@ class ImageProcessor:
         self.segmenter.depth_strength = depth_strength
         self.segmenter.detail_mask = detail_mask
         self.segmenter.detail_strength = detail_strength
+        self.segmenter.contrast_merge_thresh = p.contrast_merge_thresh
 
         return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 

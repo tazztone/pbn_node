@@ -99,6 +99,7 @@ class Preprocessor:
         detail_mask: np.ndarray | None = None,
         detail_strength: float = 0.0,
         auto_preprocess: bool = False,
+        use_bilateral: bool = True,
     ) -> np.ndarray:
         """
         Complete preprocessing pipeline.
@@ -115,6 +116,12 @@ class Preprocessor:
         Returns:
             Preprocessed image (BGR format)
         """
+        if not use_bilateral:
+            filtered = image.copy()
+            if use_clahe:
+                filtered = self.histogram_equalization(filtered)
+            return filtered
+
         # Apply bilateral filter (optionally adapted to image flatness)
         if auto_preprocess:
             flatness = self.estimate_flatness(image)

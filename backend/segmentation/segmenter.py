@@ -39,6 +39,7 @@ class RegionSegmenter:
         detail_mask: np.ndarray | None = None,
         detail_strength: float = 0.0,
         max_regions: int | None = None,
+        contrast_merge_thresh: float = 0.0,
     ):
         """
         Initialize segmenter with configuration options.
@@ -61,6 +62,7 @@ class RegionSegmenter:
         self.detail_mask = detail_mask
         self.detail_strength = detail_strength
         self.max_regions = max_regions
+        self.contrast_merge_thresh = contrast_merge_thresh
 
     def _compute_color_distance_matrix(self, colors: np.ndarray) -> np.ndarray:
         """Precompute (K+1, K+1) pairwise color distance matrix for 1-indexed color IDs."""
@@ -115,6 +117,19 @@ class RegionSegmenter:
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[y, start : end + 1]) > veto_threshold:
                                 continue
+                        if self.contrast_merge_thresh > 0.0 and run_len >= 2 and color_dist_matrix is not None:
+                            c_run = int(row[start])
+                            de_cands: list[float] = []
+                            if start > 0:
+                                c_l = int(row[start - 1])
+                                if 0 <= c_run < n_c and 0 <= c_l < n_c:
+                                    de_cands.append(float(color_dist_matrix[c_run, c_l]))
+                            if end < w - 1:
+                                c_r = int(row[end + 1])
+                                if 0 <= c_run < n_c and 0 <= c_r < n_c:
+                                    de_cands.append(float(color_dist_matrix[c_run, c_r]))
+                            if de_cands and min(de_cands) >= self.contrast_merge_thresh:
+                                continue
                         if start > 0 and end < w - 1 and color_dist_matrix is not None:
                             c_run = int(row[start])
                             c_l = int(row[start - 1])
@@ -158,6 +173,19 @@ class RegionSegmenter:
                                 continue
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[start : end + 1, x]) > veto_threshold:
+                                continue
+                        if self.contrast_merge_thresh > 0.0 and run_len >= 2 and color_dist_matrix is not None:
+                            c_run = int(col[start])
+                            de_cands_v: list[float] = []
+                            if start > 0:
+                                c_t = int(col[start - 1])
+                                if 0 <= c_run < n_c and 0 <= c_t < n_c:
+                                    de_cands_v.append(float(color_dist_matrix[c_run, c_t]))
+                            if end < h - 1:
+                                c_b = int(col[end + 1])
+                                if 0 <= c_run < n_c and 0 <= c_b < n_c:
+                                    de_cands_v.append(float(color_dist_matrix[c_run, c_b]))
+                            if de_cands_v and min(de_cands_v) >= self.contrast_merge_thresh:
                                 continue
                         if start > 0 and end < h - 1 and color_dist_matrix is not None:
                             c_run = int(col[start])
@@ -272,6 +300,7 @@ class RegionSegmenter:
                 sub_edge_pad = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
                 best_nb = int(uniq_nb[0])
                 best_cost = float("inf")
+                best_d_col = 0.0
                 best_cnt = -1
                 for nb_val, cnt in zip(uniq_nb.tolist(), nb_cnts.tolist(), strict=True):
                     c_nb = int(nb_val)
@@ -288,8 +317,13 @@ class RegionSegmenter:
                     cost = d_col + edge_pen
                     if cost < best_cost or (cost == best_cost and cnt > best_cnt):
                         best_cost = cost
+                        best_d_col = d_col
                         best_nb = c_nb
                         best_cnt = int(cnt)
+
+                hard_floor = max(6, min(12, (self.min_region_size or 80) // 10))
+                if self.contrast_merge_thresh > 0.0 and area >= hard_floor and best_d_col >= self.contrast_merge_thresh:
+                    continue
 
                 cleaned[y0 : y0 + bh, x0 : x0 + bw][comp_local > 0] = best_nb
 
@@ -381,6 +415,8 @@ class RegionSegmenter:
         """
         Vectorized majority voting with optional guided edge-stopping and hard segmentation isolation.
         """
+        if self.smoothing_kernel_size <= 1:
+            return mat
         unique_ids = np.unique(mat)
         if len(unique_ids) <= 1:
             return mat
@@ -616,10 +652,37 @@ class RegionSegmenter:
                     return max(1.0, base_min_r * (1.0 - 0.65 * imp_u))
                 return base_min_r
 
+            hard_floor = max(6, min(12, min_region_size // 10))
+
+            def _min_neighbor_delta_e(u: int) -> float:
+                if color_dist_matrix is None:
+                    return 0.0
+                cu = int(comp_color[u])
+                if not (0 <= cu < n_c):
+                    return 0.0
+                min_de = float("inf")
+                for v in adj[u]:
+                    if not alive[v]:
+                        continue
+                    cv = int(comp_color[v])
+                    if 0 <= cv < n_c:
+                        d_val = float(color_dist_matrix[cu, cv])
+                        if d_val < min_de:
+                            min_de = d_val
+                return 0.0 if not np.isfinite(min_de) else min_de
+
             def _needs_merge(u: int) -> bool:
-                if int(comp_area[u]) < _eff_min_size(u):
+                area_u = int(comp_area[u])
+                if area_u < hard_floor:
                     return True
-                return compute_radius and float(comp_max_r[u]) < _eff_min_radius(u)
+                below_thresh = area_u < _eff_min_size(u) or (
+                    compute_radius and float(comp_max_r[u]) < _eff_min_radius(u)
+                )
+                if not below_thresh:
+                    return False
+                if self.contrast_merge_thresh > 0.0 and _min_neighbor_delta_e(u) >= self.contrast_merge_thresh:
+                    return False
+                return True
 
             def _merge_cost(u: int, v: int, min_edge: float) -> float:
                 cu = int(comp_color[u])
