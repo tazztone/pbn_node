@@ -337,6 +337,16 @@ class LabelPlacer:
             return None
         return cand, max_val
 
+    @staticmethod
+    def _resolve_scale(width: int | None, height: int | None) -> float:
+        """Compute resolution scale factor relative to a 1024px baseline."""
+        if width is None or height is None or width <= 0 or height <= 0:
+            return 1.0
+        geom_dim = math.sqrt(float(width) * float(height))
+        if geom_dim < 450.0:
+            return 1.0
+        return max(0.5, min(3.0, geom_dim / 1024.0))
+
     def _place_extra_labels(
         self,
         polygon: Polygon,
@@ -344,11 +354,15 @@ class LabelPlacer:
         placed_coords: list[tuple[float, float, int]],
         width: int | None = None,
         height: int | None = None,
+        min_font_size: int | None = None,
+        max_font_size: int | None = None,
     ) -> list[tuple[Point, int]]:
         """
         Place well-spaced secondary labels in large or winding regions using
         iterative distance-transform maxima.
         """
+        eff_min_fs = min_font_size if min_font_size is not None else self.min_font_size
+        eff_max_fs = max_font_size if max_font_size is not None else self.max_font_size
         local = self._compute_local_dt(polygon, width=width, height=height)
         if local is None:
             return []
@@ -363,12 +377,12 @@ class LabelPlacer:
             else float(max(maxx - minx, maxy - miny))
         )
         spacing = max(80.0, min_dim * 0.22) / self.numbers_density
-        min_peak_radius = max(6.0, (self.min_font_size / self.font_size_factor) * 0.8)
+        min_peak_radius = max(6.0, (eff_min_fs / self.font_size_factor) * 0.8)
         max_extra = min(8, max(1, int(round(4.0 * self.numbers_density))))
 
         # Respect image edge margins
         if width is not None and height is not None:
-            margin = max(15, int(self.min_font_size * 1.2))
+            margin = max(15, int(eff_min_fs * 1.2))
             if width > 2 * margin and height > 2 * margin:
                 xs = minx + (np.arange(gw, dtype=np.float32) + 0.5) / scale
                 ys = miny + (np.arange(gh, dtype=np.float32) + 0.5) / scale
@@ -381,7 +395,7 @@ class LabelPlacer:
         cv2.circle(dt, (px0, py0), max(1, int(math.ceil(spacing * scale))), 0.0, -1)
 
         for ox, oy, ofs in placed_coords:
-            min_dist = max(10.0, (self.max_font_size + ofs) * 0.9)
+            min_dist = max(10.0, (eff_max_fs + ofs) * 0.9)
             if ox < minx - min_dist or ox > maxx + min_dist or oy < miny - min_dist or oy > maxy + min_dist:
                 continue
             lx = int(round((ox - minx) * scale))
@@ -400,7 +414,7 @@ class LabelPlacer:
             cand = Point(minx + (float(lx) + 0.5) / scale, miny + (float(ly) + 0.5) / scale)
             if not polygon.contains(cand):
                 continue
-            sec_fs = max(self.min_font_size, min(self.max_font_size, int(peak * self.font_size_factor)))
+            sec_fs = max(eff_min_fs, min(eff_max_fs, int(peak * self.font_size_factor)))
             if self._is_overlapping(cand.x, cand.y, sec_fs, placed_coords):
                 continue
             extras.append((cand, sec_fs))
@@ -437,6 +451,15 @@ class LabelPlacer:
         ):
             self._exclusion_mask = self._build_exclusion_mask(self.lineart, width=width, height=height)
 
+        res_scale = self._resolve_scale(width, height)
+        area_scale = res_scale * res_scale
+        eff_min_area = self.min_region_area * area_scale
+        eff_tiny_area = 80.0 * area_scale
+        eff_small_font_area = 100.0 * area_scale
+        eff_min_fs = max(4, int(round(self.min_font_size * res_scale)))
+        eff_tiny_fs = max(4, int(round(self.tiny_font_size * res_scale)))
+        eff_max_fs = max(eff_min_fs, int(round(self.max_font_size * res_scale)))
+
         # Prioritize larger regions so small neighboring specks cannot steal their label slot
         sorted_regions = sorted(
             regions.items(),
@@ -446,7 +469,7 @@ class LabelPlacer:
 
         for region_id, polygon in sorted_regions:
             # Check if region is too small for standard placement
-            is_too_small = self.should_skip_label(polygon)
+            is_too_small = polygon is None or not polygon.is_valid or polygon.is_empty or polygon.area < eff_min_area
 
             # Find optimal label position
             try:
@@ -460,9 +483,14 @@ class LabelPlacer:
                     else:
                         label_position = polygon.centroid
                 else:
-                    # Fallback for small regions (80-120 px²): use centroid or representative_point
-                    # Discard anything under 80 px² entirely
-                    if polygon is not None and polygon.is_valid and not polygon.is_empty and polygon.area >= 80:
+                    # Fallback for small regions (scaled 80-120 px²): use centroid or representative_point
+                    # Discard anything under scaled 80 px² entirely
+                    if (
+                        polygon is not None
+                        and polygon.is_valid
+                        and not polygon.is_empty
+                        and polygon.area >= eff_tiny_area
+                    ):
                         label_position = polygon.centroid
                     else:
                         skipped_regions.add(region_id)
@@ -482,14 +510,17 @@ class LabelPlacer:
 
                 # Calculate font size (reuse polylabel_pt when available to avoid duplicate call)
                 if is_too_small:
-                    font_size = self.tiny_font_size
+                    font_size = eff_tiny_fs
                 elif polylabel_pt is not None:
                     radius = float(polylabel_pt.distance(polygon.boundary))
                     fs = int(radius * self.font_size_factor)
-                    min_fs = self.tiny_font_size if polygon.area < 100 else self.min_font_size
-                    font_size = max(min_fs, min(self.max_font_size, fs))
+                    min_fs = eff_tiny_fs if polygon.area < eff_small_font_area else eff_min_fs
+                    font_size = max(min_fs, min(eff_max_fs, fs))
                 else:
-                    font_size = self.calculate_font_size(polygon)
+                    radius = self.inscribed_circle_radius(polygon)
+                    fs = int(radius * self.font_size_factor)
+                    min_fs = eff_tiny_fs if polygon.area < eff_small_font_area else eff_min_fs
+                    font_size = max(min_fs, min(eff_max_fs, fs))
 
                 # Keep labels away from image edges ONLY if clamping stays inside the polygon
                 fpx, fpy = float(label_position.x), float(label_position.y)
@@ -523,7 +554,7 @@ class LabelPlacer:
                 if self.numbers_density > 0.0 and not is_too_small:
                     try:
                         img_area = float(width * height) if (width is not None and height is not None) else 0.0
-                        min_extra_area = max(4000.0, (img_area * 0.015) / self.numbers_density)
+                        min_extra_area = max(4000.0 * area_scale, (img_area * 0.015) / self.numbers_density)
                         if polygon.area >= min_extra_area:
                             extras = self._place_extra_labels(
                                 polygon,
@@ -531,6 +562,8 @@ class LabelPlacer:
                                 placed_coords,
                                 width=width,
                                 height=height,
+                                min_font_size=eff_min_fs,
+                                max_font_size=eff_max_fs,
                             )
                             if extras:
                                 extra_labels[region_id] = extras

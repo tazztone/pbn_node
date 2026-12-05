@@ -31,6 +31,7 @@ class SVGGenerator:
         stroke_color: str | None = None,
         stroke_width: float | None = None,
         coverages: list[float] | None = None,
+        print_width_cm: float = 0.0,
     ) -> str:
         """
         Generate complete SVG content.
@@ -60,8 +61,14 @@ class SVGGenerator:
         svg_parts.append(f"{min_y:.{self.coordinate_precision}f} ")
         svg_parts.append(f"{width:.{self.coordinate_precision}f} ")
         svg_parts.append(f'{height:.{self.coordinate_precision}f}" ')
-        svg_parts.append(f'width="{width:.{self.coordinate_precision}f}" ')
-        svg_parts.append(f'height="{height:.{self.coordinate_precision}f}">')
+        if print_width_cm > 0.0 and width > 0:
+            w_mm = print_width_cm * 10.0
+            h_mm = w_mm * (height / width)
+            svg_parts.append(f'width="{w_mm:.1f}mm" ')
+            svg_parts.append(f'height="{h_mm:.1f}mm">')
+        else:
+            svg_parts.append(f'width="{width:.{self.coordinate_precision}f}" ')
+            svg_parts.append(f'height="{height:.{self.coordinate_precision}f}">')
         svg_parts.append("\n")
 
         eff_stroke_color = stroke_color if stroke_color is not None else self.default_stroke_color

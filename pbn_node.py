@@ -468,6 +468,31 @@ class PaintByNumberNode(io.ComfyNode):
                     "0 = max 1 label per region; 1.0 = balanced; higher = denser."
                 ),
             ),
+            io.Int.Input(
+                "max_processing_size",
+                default=1280,
+                min=0,
+                max=4096,
+                step=64,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Normalize internal processing long edge to this pixel limit "
+                    "(0 = native resolution). Keeps 1K and 4K results consistent and fast while "
+                    "still vector-rendering raster outputs at full input resolution."
+                ),
+            ),
+            io.Float.Input(
+                "print_width_cm",
+                default=0.0,
+                min=0.0,
+                max=200.0,
+                step=1.0,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Optional physical print width in cm for the SVG document "
+                    "(0 = pixel units). Emits exact mm width/height while preserving pixel viewBox."
+                ),
+            ),
         ]
 
     @classmethod
@@ -542,6 +567,8 @@ class PaintByNumberNode(io.ComfyNode):
         print_stroke_width=0.8,
         custom_palette="",
         numbers_density=1.0,
+        max_processing_size=1280,
+        print_width_cm=0.0,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -567,6 +594,8 @@ class PaintByNumberNode(io.ComfyNode):
             print_stroke_width=print_stroke_width,
             custom_palette=custom_palette,
             numbers_density=numbers_density,
+            max_processing_size=max_processing_size,
+            print_width_cm=print_width_cm,
         )
 
         # 2. Apply preset overrides via dataclasses.replace
@@ -724,9 +753,13 @@ class PaintByNumberNode(io.ComfyNode):
         result = processor.process_array(img_bgr, proc_params_i, api=api)
 
         # Render keyed exactly on the frame-specific output_mode
+        work_w, work_h = result.working_size if result.working_size is not None else (None, None)
         output_mode_resolved = proc_params_i.output_mode
         if output_mode_resolved == "quantized":
-            result_bgr = result.quantized
+            if result.quantized.shape[:2] != (h, w):
+                result_bgr = cv2.resize(result.quantized, (w, h), interpolation=cv2.INTER_NEAREST)
+            else:
+                result_bgr = result.quantized
         else:
             result_bgr = renderer.render(
                 result.cleaned_regions,
@@ -740,6 +773,8 @@ class PaintByNumberNode(io.ComfyNode):
                 use_shared_borders=proc_params_i.use_shared_borders,
                 print_line_color=proc_params_i.print_line_color,
                 print_stroke_width=proc_params_i.print_stroke_width,
+                source_width=work_w,
+                source_height=work_h,
             )
 
         # Convert back to torch RGB
@@ -766,6 +801,8 @@ class PaintByNumberNode(io.ComfyNode):
             shared_borders=result.shared_borders,
             use_shared_borders=proc_params_i.use_shared_borders,
             draw_labels=False,
+            source_width=work_w,
+            source_height=work_h,
         )
         preview_rgb = cv2.cvtColor(preview_bgr, cv2.COLOR_BGR2RGB)
         preview_tensor = torch.from_numpy(preview_rgb.astype(np.float32) / 255.0)

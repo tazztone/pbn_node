@@ -145,3 +145,21 @@ def test_processing_parameters_numbers_density_validation():
         ProcessingParameters(numbers_density=-0.1)
     with pytest.raises(ValueError, match="numbers_density"):
         ProcessingParameters(numbers_density=3.1)
+
+
+@pytest.mark.unit
+def test_processing_parameters_resolution_and_print_width_validation():
+    assert ProcessingParameters().max_processing_size == 1280
+    assert ProcessingParameters(max_processing_size=0).max_processing_size == 0
+    assert ProcessingParameters(max_processing_size=2048).max_processing_size == 2048
+    with pytest.raises(ValueError, match="max_processing_size"):
+        ProcessingParameters(max_processing_size=32)
+    with pytest.raises(ValueError, match="max_processing_size"):
+        ProcessingParameters(max_processing_size=8192)
+
+    assert ProcessingParameters().print_width_cm == 0.0
+    assert ProcessingParameters(print_width_cm=40.0).print_width_cm == pytest.approx(40.0)
+    with pytest.raises(ValueError, match="print_width_cm"):
+        ProcessingParameters(print_width_cm=-1.0)
+    with pytest.raises(ValueError, match="print_width_cm"):
+        ProcessingParameters(print_width_cm=250.0)

@@ -84,6 +84,8 @@ It accepts ComfyUI `IMAGE` tensors and supports batches.
 | `print_stroke_width` | `0.8` | Stroke width for outlines in `outline` / `print_svg` modes, `0.2`–`5.0`. |
 | `custom_palette` | `""` | Optional fixed physical paint set (`acrylic_12`, `acrylic_24`, JSON, or `#RRGGBB, Name` lines) snapped via CIEDE2000. |
 | `numbers_density` | `1.0` | Controls repeated number labels inside large/winding regions (`0` = max 1 label/region; `1.0` = balanced; up to `3.0`). |
+| `max_processing_size` | `1280` | Normalizes internal processing long edge (`0` = native). Keeps 1K and 4K results consistent and fast while still vector-rendering raster outputs at full input resolution. |
+| `print_width_cm` | `0.0` | Optional physical print width in cm (`0` = pixel units); emits exact `mm` SVG `width`/`height` while keeping pixel `viewBox`. |
 
 ### Presets
 
@@ -283,7 +285,9 @@ renumbered to consecutive ids starting at 1.
 ## Rendering and output modes
 
 `PBNRenderer` is a separate adapter that redraws `SVGResult` regions to BGR at
-the original image resolution. Raster and vector outputs evolve independently.
+the original image resolution (vector-scaling polygons, shared borders, strokes,
+and labels when `max_processing_size` downscaled internal processing). Raster
+and vector outputs evolve independently.
 
 | Mode | Raster output | SVG output |
 |---|---|---|

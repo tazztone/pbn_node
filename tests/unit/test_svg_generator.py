@@ -191,3 +191,18 @@ class TestSVGGenerator:
             print_mode=True,
         )
         assert svg.count(">1</text>") == 2
+
+    def test_generate_svg_print_width_cm_emits_mm(self, svg_generator, mock_regions, mock_labels, mock_colors):
+        svg = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=mock_labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            print_mode=True,
+            print_width_cm=40.0,
+        )
+        # mock_regions viewBox is (-2, -2, 24, 14) -> height/width = 14/24
+        expected_h_mm = 400.0 * (14.0 / 24.0)
+        assert 'viewBox="-2.0 -2.0 24.0 14.0"' in svg
+        assert 'width="400.0mm"' in svg
+        assert f'height="{expected_h_mm:.1f}mm"' in svg

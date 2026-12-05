@@ -79,6 +79,8 @@ class ProcessingParameters:
     print_stroke_width: float = 0.8
     custom_palette: str = ""
     numbers_density: float = 1.0
+    max_processing_size: int = 1280
+    print_width_cm: float = 0.0
 
     def __post_init__(self):
         # Validate simplification range
@@ -102,6 +104,10 @@ class ProcessingParameters:
             raise ValueError("print_stroke_width must be between 0.2 and 5.0")
         if not (0.0 <= self.numbers_density <= 3.0):
             raise ValueError("numbers_density must be between 0.0 and 3.0")
+        if self.max_processing_size != 0 and not (64 <= self.max_processing_size <= 4096):
+            raise ValueError("max_processing_size must be 0 (native) or between 64 and 4096")
+        if not (0.0 <= self.print_width_cm <= 200.0):
+            raise ValueError("print_width_cm must be between 0.0 and 200.0")
 
 
 @dataclass
@@ -158,3 +164,4 @@ class SVGResult:
     quantized: np.ndarray
     region_colors: dict[int, int] = field(default_factory=dict)
     shared_borders: dict[int, list[LineString]] = field(default_factory=dict)
+    working_size: tuple[int, int] | None = None

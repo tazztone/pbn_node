@@ -173,3 +173,22 @@ class TestPBNRenderer:
         )
         # Border pixel at (5, 5) should be gray (136, 136, 136) in BGR
         assert np.array_equal(canvas[5, 5], [0x88, 0x88, 0x88])
+
+    def test_render_scales_working_coords_to_target_resolution(self, renderer, palette):
+        regions = {1: Polygon([(0, 0), (50, 0), (50, 100), (0, 100)])}
+        labels = LabelData(positions={1: Point(25, 50)}, font_sizes={1: 12}, skipped_regions=set())
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            200,
+            200,
+            mode="colored",
+            region_colors={1: 0},
+            draw_labels=False,
+            source_width=100,
+            source_height=100,
+        )
+        # Left half (x < 100) should be red (0, 0, 255); right half should remain black
+        assert np.array_equal(canvas[100, 50], [0, 0, 255])
+        assert np.array_equal(canvas[100, 150], [0, 0, 0])

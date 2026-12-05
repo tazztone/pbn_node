@@ -335,3 +335,38 @@ class TestPaintByNumberNode:
         assert chart_out.shape[2:] == (512, 3)
         preset_names = {name for _, name in PAINT_PALETTE_PRESETS["acrylic_12"]}
         assert any(name in svg_out for name in preset_names)
+
+    def test_max_processing_size_preserves_output_tensor_shape(self, temp_dir):
+        import torch
+
+        from pbn_node.backend.models import ProcessingParameters
+        from pbn_node.pbn_pipeline import ImageProcessor
+
+        # 256x256 input processed at max_processing_size=128
+        img_t = torch.zeros((1, 256, 256, 3), dtype=torch.float32)
+        img_t[0, :, :128, 0] = 0.9
+        img_t[0, :, 128:, 2] = 0.9
+
+        proc = ImageProcessor()
+        bgr = PaintByNumberNode._torch_to_bgr(img_t[0])
+        res = proc.process_array(bgr, ProcessingParameters(num_colors=2, preset="fast", max_processing_size=128))
+        assert res.working_size == (128, 128)
+
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out_colored = PaintByNumberNode.execute(
+                image=img_t,
+                num_colors=2,
+                output_mode="colored",
+                preset="fast",
+                max_processing_size=128,
+            )
+            out_quant = PaintByNumberNode.execute(
+                image=img_t,
+                num_colors=2,
+                output_mode="quantized",
+                preset="fast",
+                max_processing_size=128,
+            )
+        assert out_colored[0].shape == (1, 256, 256, 3)
+        assert out_colored[4].shape == (1, 256, 256, 3)
+        assert out_quant[0].shape == (1, 256, 256, 3)

@@ -28,6 +28,8 @@ class PBNRenderer:
         draw_labels: bool = True,
         print_line_color: str = "#000000",
         print_stroke_width: float = 1.0,
+        source_width: int | None = None,
+        source_height: int | None = None,
     ) -> np.ndarray:
         """
         Render PBN to numpy array.
@@ -55,9 +57,14 @@ class PBNRenderer:
             # Both "outline" and "print_svg" have white backgrounds
             canvas = np.ones((height, width, 3), dtype=np.uint8) * 255
 
+        scale_x = width / float(source_width) if (source_width is not None and source_width > 0) else 1.0
+        scale_y = height / float(source_height) if (source_height is not None and source_height > 0) else 1.0
+        scale_avg = 0.5 * (scale_x + scale_y)
+
         pr, pg, pb = self._hex_to_rgb(print_line_color)
         line_bgr = (pb, pg, pr)
-        line_thickness = max(1, int(round(print_stroke_width)))
+        line_thickness = max(1, int(round(print_stroke_width * scale_avg)))
+        shared_border_thickness = max(2, int(round(2.0 * scale_avg)))
 
         self._fill_regions(
             canvas,
@@ -71,10 +78,22 @@ class PBNRenderer:
             use_shared_borders,
             line_bgr=line_bgr,
             line_thickness=line_thickness,
+            scale_x=scale_x,
+            scale_y=scale_y,
+            shared_border_thickness=shared_border_thickness,
         )
 
         if draw_labels:
-            self._draw_labels(canvas, labels, palette, is_colored, region_colors, line_bgr=line_bgr)
+            self._draw_labels(
+                canvas,
+                labels,
+                palette,
+                is_colored,
+                region_colors,
+                line_bgr=line_bgr,
+                scale_x=scale_x,
+                scale_y=scale_y,
+            )
 
         return canvas
 
@@ -91,6 +110,9 @@ class PBNRenderer:
         use_shared_borders: bool,
         line_bgr: tuple[int, int, int] = (0, 0, 0),
         line_thickness: int = 1,
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
+        shared_border_thickness: int = 2,
     ) -> None:
         """Fill regions and draw borders on the canvas."""
         num_colors = len(palette.hex_colors)
@@ -118,22 +140,22 @@ class PBNRenderer:
                 color = (255, 255, 255)  # White
 
             # Convert polygon exterior to contour
-            points = self._coords_to_int(polygon.exterior.coords)
+            points = self._coords_to_int(polygon.exterior.coords, scale_x, scale_y)
             cv2.fillPoly(canvas, [points], color)
 
             # 2. Draw outlines or shared borders
             if mode == "outline" or (mode == "print_svg" and not use_print_shared):
                 cv2.polylines(canvas, [points], True, line_bgr, line_thickness)
                 for interior in polygon.interiors:
-                    hole_pts = self._coords_to_int(interior.coords)
+                    hole_pts = self._coords_to_int(interior.coords, scale_x, scale_y)
                     cv2.polylines(canvas, [hole_pts], True, line_bgr, line_thickness)
             elif is_colored:
                 cv2.polylines(canvas, [points], True, color, 1)
                 if use_shared_borders and shared_borders and region_id in shared_borders:
                     # Draw shared borders with the region color to fill raster gaps
                     for border in shared_borders[region_id]:
-                        border_pts = self._coords_to_int(border.coords)
-                        cv2.polylines(canvas, [border_pts], False, color, 2)
+                        border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
+                        cv2.polylines(canvas, [border_pts], False, color, shared_border_thickness)
 
         # 2b. Draw deduplicated shared borders + outer frame as black lines in print_svg mode
         if use_print_shared and shared_borders:
@@ -145,7 +167,7 @@ class PBNRenderer:
                     canonical = coords if coords <= rev else rev
                     if canonical not in drawn_borders:
                         drawn_borders.add(canonical)
-                        border_pts = self._coords_to_int(border.coords)
+                        border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
                         cv2.polylines(canvas, [border_pts], False, line_bgr, line_thickness)
             h, w = canvas.shape[:2]
             cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), line_bgr, line_thickness)
@@ -158,13 +180,17 @@ class PBNRenderer:
         is_colored: bool,
         region_colors: dict[int, int] | None,
         line_bgr: tuple[int, int, int] = (0, 0, 0),
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
     ) -> None:
         """Draw text labels centered on their target positions."""
+        scale_avg = 0.5 * (scale_x + scale_y)
+        text_thickness = max(1, int(round(scale_avg)))
         for region_id, point, font_size in labels.iter_all_labels():
-            x, y = round(point.x), round(point.y)
+            x, y = round(point.x * scale_x), round(point.y * scale_y)
 
             # fontScale is roughly font_size / 24.0
-            font_scale = font_size / 24.0
+            font_scale = (font_size * scale_avg) / 24.0
             text_color = (0, 0, 0) if is_colored else line_bgr
 
             # Determine the paint number for this region
@@ -185,7 +211,7 @@ class PBNRenderer:
                 if luminance < 128:
                     text_color = (255, 255, 255)
 
-            (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
+            (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_thickness)
             org = (x - tw // 2, y + th // 2)
 
             cv2.putText(
@@ -195,14 +221,19 @@ class PBNRenderer:
                 cv2.FONT_HERSHEY_SIMPLEX,
                 font_scale,
                 text_color,
-                1,
+                text_thickness,
                 cv2.LINE_AA,
             )
 
     @staticmethod
-    def _coords_to_int(coords) -> np.ndarray:
-        """Round floating-point geometry coordinates to nearest integer pixels."""
-        return np.rint(np.asarray(coords, dtype=np.float64)).astype(np.int32)
+    def _coords_to_int(coords, scale_x: float = 1.0, scale_y: float = 1.0) -> np.ndarray:
+        """Scale and round floating-point geometry coordinates to nearest integer pixels."""
+        arr = np.asarray(coords, dtype=np.float64)
+        if scale_x != 1.0 or scale_y != 1.0:
+            arr = arr.copy()
+            arr[:, 0] *= scale_x
+            arr[:, 1] *= scale_y
+        return np.rint(arr).astype(np.int32)
 
     @staticmethod
     def _hex_to_rgb(hex_str: str) -> tuple[int, int, int]:

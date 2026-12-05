@@ -298,3 +298,13 @@ class TestLabelPlacer:
         assert 1 in ld.positions
         assert 1 not in ld.skipped_regions
         assert ld.extra_labels == {}
+
+    def test_place_labels_scales_fonts_and_area_with_resolution(self):
+        """Font caps and minimum area thresholds scale proportionally between 512px and 2048px."""
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0)
+        big_512 = Polygon([(0, 0), (200, 0), (200, 200), (0, 200)])
+        big_2048 = Polygon([(0, 0), (800, 0), (800, 800), (0, 800)])
+        ld_512 = placer.place_labels({1: big_512}, width=512, height=512)
+        ld_2048 = placer.place_labels({1: big_2048}, width=2048, height=2048)
+        assert ld_512.font_sizes[1] == 12
+        assert ld_2048.font_sizes[1] == 48

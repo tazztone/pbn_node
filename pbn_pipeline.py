@@ -63,14 +63,22 @@ class ImageProcessor:
         p = dataclasses.replace(params)
 
         try:
+            orig_h, orig_w = image_bgr.shape[:2]
+            work_bgr = image_bgr
+            if p.max_processing_size > 0 and max(orig_h, orig_w) > p.max_processing_size:
+                scale = p.max_processing_size / float(max(orig_h, orig_w))
+                work_w = max(1, int(round(orig_w * scale)))
+                work_h = max(1, int(round(orig_h * scale)))
+                work_bgr = cv2.resize(image_bgr, (work_w, work_h), interpolation=cv2.INTER_AREA)
+
             if p.auto_saliency and (p.perception is None or p.perception.detail_mask is None):
-                sal = compute_spectral_residual_saliency(image_bgr)
+                sal = compute_spectral_residual_saliency(work_bgr)
                 if p.perception is None:
                     p = dataclasses.replace(p, perception=PerceptionInputs(detail_mask=sal))
                 else:
                     p = dataclasses.replace(p, perception=dataclasses.replace(p.perception, detail_mask=sal))
 
-            preprocessed = self._stage_1_preprocessing(image_bgr, p, api)
+            preprocessed = self._stage_1_preprocessing(work_bgr, p, api)
             (
                 perception,
                 barrier_map,
@@ -81,7 +89,7 @@ class ImageProcessor:
                 depth_strength,
                 detail_mask,
                 detail_strength,
-            ) = self._stage_2_perception(p, image_bgr.shape[:2], api)
+            ) = self._stage_2_perception(p, work_bgr.shape[:2], api)
 
             input_for_quantization = preprocessed
 
@@ -388,6 +396,7 @@ class ImageProcessor:
             stroke_color=p.print_line_color,
             stroke_width=p.print_stroke_width,
             coverages=coverages,
+            print_width_cm=p.print_width_cm,
         )
 
         processing_time = time.perf_counter() - start_time
@@ -403,6 +412,7 @@ class ImageProcessor:
             quantized=quantized,
             region_colors=renumbered_colors,
             shared_borders=renumbered_borders,
+            working_size=(w, h),
         )
 
     def _renumber_regions(
