@@ -34,6 +34,8 @@ class RegionSegmenter:
         segmentation_mask: np.ndarray | None = None,
         depth_map: np.ndarray | None = None,
         depth_strength: float = 0.0,
+        detail_mask: np.ndarray | None = None,
+        detail_strength: float = 0.0,
     ):
         """
         Initialize segmenter with configuration options.
@@ -53,6 +55,8 @@ class RegionSegmenter:
         self.segmentation_mask = segmentation_mask
         self.depth_map = depth_map
         self.depth_strength = depth_strength
+        self.detail_mask = detail_mask
+        self.detail_strength = detail_strength
 
     def _thin_region_cleanup(self, mat: np.ndarray, min_width: int) -> np.ndarray:
         """
@@ -78,7 +82,13 @@ class RegionSegmenter:
                 ends[-1] = w - 1
 
                 for start, end in zip(starts, ends, strict=True):
-                    if end - start + 1 < min_width:
+                    run_len = end - start + 1
+                    if run_len < min_width:
+                        if self.detail_mask is not None and self.detail_strength > 0.0:
+                            imp = float(np.mean(self.detail_mask[y, start : end + 1])) * self.detail_strength
+                            eff_min_w = max(2, int(round(min_width * (1.0 - 0.65 * imp))))
+                            if run_len >= eff_min_w:
+                                continue
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[y, start : end + 1]) > veto_threshold:
                                 continue
@@ -102,7 +112,13 @@ class RegionSegmenter:
                 ends[-1] = h - 1
 
                 for start, end in zip(starts, ends, strict=True):
-                    if end - start + 1 < min_width:
+                    run_len = end - start + 1
+                    if run_len < min_width:
+                        if self.detail_mask is not None and self.detail_strength > 0.0:
+                            imp = float(np.mean(self.detail_mask[start : end + 1, x])) * self.detail_strength
+                            eff_min_w = max(2, int(round(min_width * (1.0 - 0.65 * imp))))
+                            if run_len >= eff_min_w:
+                                continue
                         if self.edge_weight_map is not None:
                             if np.max(self.edge_weight_map[start : end + 1, x]) > veto_threshold:
                                 continue
@@ -238,6 +254,17 @@ class RegionSegmenter:
         else:
             smoothed = self._smooth_plane_block(mat, k_size, attenuation, self.guide_map, depth_map=self.depth_map)
 
+        # Phase 1 refinement: dual-scale smoothing inside detail_mask
+        if self.detail_mask is not None and self.detail_strength > 0.0 and k_size > 3:
+            k_detail = max(3, (k_size // 2) | 1)
+            if k_detail < k_size:
+                detail_active = (self.detail_mask * self.detail_strength) >= 0.35
+                if np.any(detail_active):
+                    smoothed_detail = self._smooth_plane_block(
+                        mat, k_detail, attenuation, self.guide_map, depth_map=self.depth_map
+                    )
+                    smoothed[detail_active] = smoothed_detail[detail_active]
+
         # Phase 1 refinement: preserve original colors at strong edges
         if self.edge_weight_map is not None and self.lineart_strength > 0:
             threshold = 1.0 - (self.lineart_strength * 0.8)
@@ -282,6 +309,12 @@ class RegionSegmenter:
                 sub_labels = labels[py0:py1, px0:px1]
                 sub_mat = mat[py0:py1, px0:px1]
                 comp_mask = sub_labels == comp_id
+
+                if self.detail_mask is not None and self.detail_strength > 0.0:
+                    comp_imp = float(np.mean(self.detail_mask[py0:py1, px0:px1][comp_mask])) * self.detail_strength
+                    eff_min_size = max(4, int(round(min_region_size * (1.0 - 0.75 * comp_imp))))
+                    if area >= eff_min_size:
+                        continue
                 sub_edge = self.edge_weight_map[py0:py1, px0:px1] if self.edge_weight_map is not None else None
                 sub_seg = self.segmentation_mask[py0:py1, px0:px1] if self.segmentation_mask is not None else None
                 comp_seg = int(sub_seg[comp_mask][0]) if sub_seg is not None else None
@@ -612,6 +645,8 @@ class RegionSegmenter:
             )
         if self.depth_map is not None and self.depth_map.shape[:2] != (h, w):
             self.depth_map = cv2.resize(self.depth_map.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+        if self.detail_mask is not None and self.detail_mask.shape[:2] != (h, w):
+            self.detail_mask = cv2.resize(self.detail_mask.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
 
         # High-quality PBNify-inspired segmentation
         if color_id_matrix is not None and color_id_matrix.shape == quantized.shape[:2]:

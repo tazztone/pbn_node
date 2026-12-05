@@ -10,6 +10,7 @@ from .backend.models import PerceptionInputs, ProcessingParameters, SVGResult
 from .backend.preprocessing.depth import extract_depth_creases, extract_depth_edges, extract_normal_edges
 from .backend.preprocessing.preprocessor import Preprocessor
 from .backend.preprocessing.retinex import multiscale_retinex
+from .backend.preprocessing.saliency import compute_spectral_residual_saliency
 from .backend.quantization.quantizer import ColorQuantizer
 from .backend.segmentation.segmenter import RegionSegmenter
 from .backend.svg_generation.svg_generator import SVGGenerator
@@ -61,10 +62,25 @@ class ImageProcessor:
         p = dataclasses.replace(params)
 
         try:
+            if p.auto_saliency and (p.perception is None or p.perception.detail_mask is None):
+                sal = compute_spectral_residual_saliency(image_bgr)
+                if p.perception is None:
+                    p = dataclasses.replace(p, perception=PerceptionInputs(detail_mask=sal))
+                else:
+                    p = dataclasses.replace(p, perception=dataclasses.replace(p.perception, detail_mask=sal))
+
             preprocessed = self._stage_1_preprocessing(image_bgr, p, api)
-            perception, barrier_map, edge_map, edge_strength, seg_mask, depth_map, depth_strength = (
-                self._stage_2_perception(p, image_bgr.shape[:2], api)
-            )
+            (
+                perception,
+                barrier_map,
+                edge_map,
+                edge_strength,
+                seg_mask,
+                depth_map,
+                depth_strength,
+                detail_mask,
+                detail_strength,
+            ) = self._stage_2_perception(p, image_bgr.shape[:2], api)
 
             input_for_quantization = preprocessed
 
@@ -83,10 +99,17 @@ class ImageProcessor:
                 segmentation_mask=seg_mask,
                 depth_map=depth_map,
                 depth_strength=depth_strength,
+                detail_mask=detail_mask,
+                detail_strength=detail_strength,
             )
 
+            vec_barrier = barrier_map
+            if detail_mask is not None and detail_strength > 0.0:
+                detail_prot = np.clip(detail_mask * detail_strength, 0.0, 1.0)
+                vec_barrier = detail_prot if vec_barrier is None else np.maximum(vec_barrier, detail_prot)
+
             cleaned_regions, renumbered_colors, renumbered_borders = self._stage_5_vectorization(
-                region_data, p, api, barrier_map=barrier_map
+                region_data, p, api, barrier_map=vec_barrier
             )
 
             return self._stage_6_finalization(
@@ -110,8 +133,15 @@ class ImageProcessor:
         self._report_progress(api, 1, 6)
         depth = p.perception.depth if p.perception is not None else None
         depth_strength = p.perception.depth_strength if p.perception is not None else 0.0
+        detail_mask = p.perception.detail_mask if p.perception is not None else None
+        detail_strength = p.perception.detail_strength if p.perception is not None else 0.0
         return self.preprocessor.preprocess(
-            image_bgr, use_clahe=p.use_clahe, depth=depth, depth_strength=depth_strength
+            image_bgr,
+            use_clahe=p.use_clahe,
+            depth=depth,
+            depth_strength=depth_strength,
+            detail_mask=detail_mask,
+            detail_strength=detail_strength,
         )
 
     def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):
@@ -127,6 +157,8 @@ class ImageProcessor:
         depth_strength = 0.0
         normals_map: np.ndarray | None = None
         normals_strength = 0.0
+        detail_mask: np.ndarray | None = None
+        detail_strength = 0.0
 
         if perception is not None:
             if perception.lineart is not None:
@@ -148,6 +180,11 @@ class ImageProcessor:
                 if normals_map.shape[:2] != (h, w):
                     normals_map = cv2.resize(normals_map, (w, h), interpolation=cv2.INTER_LINEAR)
                 normals_strength = perception.normals_strength
+            if perception.detail_mask is not None and perception.detail_strength > 0.0:
+                detail_mask = np.clip(perception.detail_mask.astype(np.float32, copy=False), 0.0, 1.0)
+                if detail_mask.shape[:2] != (h, w):
+                    detail_mask = cv2.resize(detail_mask, (w, h), interpolation=cv2.INTER_LINEAR)
+                detail_strength = perception.detail_strength
 
         barrier_map: np.ndarray | None = None
         if lineart_map is not None and lineart_strength > 0:
@@ -173,7 +210,17 @@ class ImageProcessor:
             normals_strength if normals_map is not None else 0.0,
             0.9 if seg_mask is not None else 0.0,
         )
-        return perception, barrier_map, edge_map, edge_strength, seg_mask, depth_map, depth_strength
+        return (
+            perception,
+            barrier_map,
+            edge_map,
+            edge_strength,
+            seg_mask,
+            depth_map,
+            depth_strength,
+            detail_mask,
+            detail_strength,
+        )
 
     def _stage_3_quantization(self, input_for_quantization, p: ProcessingParameters, perception, api=None):
         logger.info("Stage 3/6: Quantizing image colors")
@@ -210,6 +257,8 @@ class ImageProcessor:
         segmentation_mask=None,
         depth_map=None,
         depth_strength: float = 0.0,
+        detail_mask=None,
+        detail_strength: float = 0.0,
     ):
         logger.info("Stage 4/6: Segmenting regions")
         self._report_progress(api, 4, 6)
@@ -225,6 +274,8 @@ class ImageProcessor:
         self.segmenter.segmentation_mask = segmentation_mask
         self.segmenter.depth_map = depth_map
         self.segmenter.depth_strength = depth_strength
+        self.segmenter.detail_mask = detail_mask
+        self.segmenter.detail_strength = detail_strength
 
         return self.segmenter.segment(quantized, palette.colors, color_id_matrix=color_id_matrix)
 

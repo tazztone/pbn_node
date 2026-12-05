@@ -68,9 +68,9 @@ class ColorQuantizer:
         """
         packed = self._pack_lab(fit_pixels)
         uniq_packed, inv = np.unique(packed, return_inverse=True)
-        uniq_lab = np.column_stack(
-            [(uniq_packed >> 16) & 255, (uniq_packed >> 8) & 255, uniq_packed & 255]
-        ).astype(np.float32)
+        uniq_lab = np.column_stack([(uniq_packed >> 16) & 255, (uniq_packed >> 8) & 255, uniq_packed & 255]).astype(
+            np.float32
+        )
 
         k_total = centers_lab.shape[0]
         if self.use_ciede2000:
@@ -94,6 +94,8 @@ class ColorQuantizer:
         material_weight: float = 0.5,
         depth: np.ndarray | None = None,
         depth_priority: float = 0.0,
+        detail_mask: np.ndarray | None = None,
+        detail_strength: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Perform K-means clustering in LAB color space with optional albedo blending
@@ -124,6 +126,13 @@ class ColorQuantizer:
             if d.shape[:2] != (h, w):
                 d = cv2.resize(d, (w, h), interpolation=cv2.INTER_LINEAR)
             weights = weights * (1.0 + float(depth_priority) * np.clip(d.reshape(-1), 0.0, 1.0))
+
+        # Boost sample weights inside spatial detail_mask so small focal accents get palette slots
+        if detail_mask is not None and detail_strength > 0.0:
+            dm = detail_mask.astype(np.float32, copy=False)
+            if dm.shape[:2] != (h, w):
+                dm = cv2.resize(dm, (w, h), interpolation=cv2.INTER_LINEAR)
+            weights = weights * (1.0 + 4.0 * float(detail_strength) * np.clip(dm.reshape(-1), 0.0, 1.0))
 
         # Deterministic subsampling for fast K-means fitting on large images
         if len(fit_pixels) > self.max_fit_pixels:
@@ -256,9 +265,7 @@ class ColorQuantizer:
                 seg_albedo = albedo[seg_mask].reshape(-1, 1, 3)
 
             seg_k = max(1, min(int(k_allocated[i]), len(seg_pixels_bgr)))
-            _, seg_centers = self.kmeans_lab(
-                seg_pixels_bgr, seg_k, albedo=seg_albedo, material_weight=material_weight
-            )
+            _, seg_centers = self.kmeans_lab(seg_pixels_bgr, seg_k, albedo=seg_albedo, material_weight=material_weight)
             all_centers.append(seg_centers)
 
         merged_centers_lab = np.vstack(all_centers)
@@ -385,6 +392,8 @@ class ColorQuantizer:
             if (perception is not None and depth is not None)
             else 0.0
         )
+        detail_mask = perception.detail_mask if (perception is not None and perception.detail_strength > 0.0) else None
+        detail_strength = perception.detail_strength if (perception is not None and detail_mask is not None) else 0.0
 
         quantized_image, centers_lab, labels = self._kmeans_lab_with_labels(
             input_image,
@@ -393,12 +402,25 @@ class ColorQuantizer:
             material_weight=material_weight,
             depth=depth,
             depth_priority=depth_priority,
+            detail_mask=detail_mask,
+            detail_strength=detail_strength,
         )
 
         # Perceptual palette merge: merge pairs closer than ciede2000_merge_thresh
         merged = False
         if self.use_palette_merge and len(centers_lab) > self.min_k:
             current_thresh = self.ciede2000_merge_thresh
+            cluster_imp: np.ndarray | None = None
+            if detail_mask is not None and detail_strength > 0.0:
+                h_in, w_in = input_image.shape[:2]
+                dm = detail_mask.astype(np.float32, copy=False)
+                if dm.shape[:2] != (h_in, w_in):
+                    dm = cv2.resize(dm, (w_in, h_in), interpolation=cv2.INTER_LINEAR)
+                dm_flat = np.clip(dm.reshape(-1), 0.0, 1.0)
+                n_init_c = len(centers_lab)
+                counts_c = np.bincount(labels, minlength=n_init_c).astype(np.float32)
+                imp_sums = np.bincount(labels, weights=dm_flat, minlength=n_init_c).astype(np.float32)
+                cluster_imp = np.where(counts_c > 0, imp_sums / np.maximum(counts_c, 1.0), 0.0)
 
             while len(centers_lab) > self.min_k:
                 std_centers = cv_to_std_lab(centers_lab)
@@ -408,17 +430,25 @@ class ColorQuantizer:
                 idx = np.tril_indices(n)
                 dists[idx] = np.inf
 
+                if cluster_imp is not None:
+                    pair_imp = np.maximum(cluster_imp[:, np.newaxis], cluster_imp[np.newaxis, :])
+                    pair_thresh = current_thresh * (1.0 - 0.55 * detail_strength * pair_imp)
+                    dists = np.where(dists <= pair_thresh, dists, np.inf)
+
                 min_idx = int(np.argmin(dists))
                 i, j = divmod(min_idx, n)
                 best_dist = float(dists[i, j])
 
-                if best_dist > current_thresh:
+                if best_dist > current_thresh or not np.isfinite(best_dist):
                     break
 
                 new_center = np.mean(centers_lab[[i, j]], axis=0)
                 mask = np.ones(n, dtype=bool)
                 mask[[i, j]] = False
                 centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
+                if cluster_imp is not None:
+                    new_imp = max(float(cluster_imp[i]), float(cluster_imp[j]))
+                    cluster_imp = np.append(cluster_imp[mask], new_imp)
                 merged = True
 
         h, w = input_image.shape[:2]

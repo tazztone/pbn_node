@@ -151,6 +151,32 @@ class PaintByNumberNode(io.ComfyNode):
                 advanced=True,
                 tooltip="(Advanced) How strongly surface normal creases preserve outlines.",
             ),
+            io.Mask.Input(
+                "detail_mask",
+                optional=True,
+                tooltip=(
+                    "Optional spatial importance mask (e.g. from FaceDetailer, SAM2, or hand detector). "
+                    "White areas preserve fine details (eyes, lips, fingers); black areas simplify aggressively."
+                ),
+            ),
+            io.Float.Input(
+                "detail_strength",
+                default=0.8,
+                min=0.0,
+                max=1.0,
+                step=0.05,
+                advanced=True,
+                tooltip="(Advanced) How strongly detail_mask (or auto_saliency) protects fine features.",
+            ),
+            io.Boolean.Input(
+                "auto_saliency",
+                default=False,
+                advanced=True,
+                tooltip=(
+                    "(Advanced) Automatically estimate focal importance via fast Spectral Residual saliency "
+                    "when no detail_mask is wired."
+                ),
+            ),
             io.Int.Input(
                 "num_colors",
                 default=24,
@@ -386,6 +412,9 @@ class PaintByNumberNode(io.ComfyNode):
         invert_depth=False,
         normals=None,
         normals_strength=0.5,
+        detail_mask=None,
+        detail_strength=0.8,
+        auto_saliency=False,
         segmentation_format="auto",
         use_ciede2000=True,
         use_palette_merge=True,
@@ -417,6 +446,7 @@ class PaintByNumberNode(io.ComfyNode):
             preset=preset,
             output_mode=output_mode,
             use_auto_albedo=use_auto_albedo,
+            auto_saliency=auto_saliency,
             smoothing_kernel_size=smoothing_kernel_size,
             min_region_size=min_region_size if min_region_size > 0 else None,
         )
@@ -459,6 +489,11 @@ class PaintByNumberNode(io.ComfyNode):
                 if normals is not None
                 else None
             )
+            if detail_mask is not None:
+                dm_b = detail_mask.unsqueeze(0) if detail_mask.ndim == 2 else detail_mask
+                detail_i = dm_b[min(i, dm_b.shape[0] - 1) : min(i, dm_b.shape[0] - 1) + 1]
+            else:
+                detail_i = None
 
             result_tensor, svg_content, color_count, chart_tensor, preview_tensor = cls._execute_single(
                 img_i,
@@ -479,6 +514,8 @@ class PaintByNumberNode(io.ComfyNode):
                 invert_depth=invert_depth,
                 normals_t=normals_i,
                 normals_strength=normals_strength,
+                detail_t=detail_i,
+                detail_strength=detail_strength,
             )
 
             result_images.append(result_tensor)
@@ -533,6 +570,8 @@ class PaintByNumberNode(io.ComfyNode):
         invert_depth=False,
         normals_t=None,
         normals_strength=0.5,
+        detail_t=None,
+        detail_strength=0.8,
     ):
         """Processes a single image frame."""
         h, w, _ = img_tensor.shape
@@ -553,6 +592,8 @@ class PaintByNumberNode(io.ComfyNode):
             invert_depth=invert_depth,
             normals_t=normals_t,
             normals_strength=normals_strength,
+            detail_t=detail_t,
+            detail_strength=detail_strength,
         )
 
         # Build per-frame params with frame-specific perception
@@ -631,18 +672,22 @@ class PaintByNumberNode(io.ComfyNode):
         invert_depth: bool = False,
         normals_t: torch.Tensor | None = None,
         normals_strength: float = 0.5,
+        detail_t: torch.Tensor | None = None,
+        detail_strength: float = 0.8,
     ) -> PerceptionInputs | None:
         """Decodes frame-specific input tensors into the PerceptionInputs structure."""
         lineart_np = cls._decode_lineart(lineart_t, invert_lineart)
         segmentation_np = cls._decode_segmentation(seg_t, segmentation_format)
         depth_np = cls._decode_depth(depth_t, invert_depth)
         normals_np = cls._decode_normals(normals_t)
+        detail_np = cls._decode_mask(detail_t)
 
         has_perception = (
             segmentation_np is not None
             or lineart_np is not None
             or depth_np is not None
             or normals_np is not None
+            or detail_np is not None
             or use_auto_albedo
         )
 
@@ -658,6 +703,8 @@ class PaintByNumberNode(io.ComfyNode):
             depth_strength=depth_strength,
             normals=normals_np,
             normals_strength=normals_strength,
+            detail_mask=detail_np,
+            detail_strength=detail_strength,
             subject_priority=subject_priority,
             material_weight=material_weight,
             edge_influence=edge_influence,
@@ -701,6 +748,18 @@ class PaintByNumberNode(io.ComfyNode):
     def _decode_depth(t: torch.Tensor | None, invert: bool) -> np.ndarray | None:
         """Decodes Depth map tensor to [0, 1] grayscale float32 (bright = near)."""
         return PaintByNumberNode._decode_lineart(t, invert)
+
+    @staticmethod
+    def _decode_mask(t: torch.Tensor | None) -> np.ndarray | None:
+        """Decodes ComfyUI MASK tensor ([H,W], [1,H,W], or [1,H,W,C]) to [H,W] float32 in [0, 1]."""
+        if t is None:
+            return None
+        arr = t.cpu().numpy().astype(np.float32)
+        if arr.ndim == 4:
+            arr = arr[0]
+        if arr.ndim == 3:
+            arr = arr[0] if arr.shape[0] == 1 else np.mean(arr[:, :, :3], axis=2)
+        return np.clip(arr, 0.0, 1.0).astype(np.float32)
 
     @staticmethod
     def _decode_normals(t: torch.Tensor | None) -> np.ndarray | None:

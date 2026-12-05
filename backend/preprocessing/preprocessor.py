@@ -73,6 +73,8 @@ class Preprocessor:
         use_clahe: bool = False,
         depth: np.ndarray | None = None,
         depth_strength: float = 0.0,
+        detail_mask: np.ndarray | None = None,
+        detail_strength: float = 0.0,
     ) -> np.ndarray:
         """
         Complete preprocessing pipeline.
@@ -110,6 +112,17 @@ class Preprocessor:
                 filtered = np.clip(filtered.astype(np.float32) * (1.0 - alpha) + dg * alpha, 0.0, 255.0).astype(
                     np.uint8
                 )
+
+        # Attenuate bilateral blur inside high-priority detail_mask so small features stay sharp
+        if detail_mask is not None and detail_strength > 0.0:
+            h, w = image.shape[:2]
+            dm = detail_mask.astype(np.float32, copy=False)
+            if dm.shape[:2] != (h, w):
+                dm = cv2.resize(dm, (w, h), interpolation=cv2.INTER_LINEAR)
+            alpha = np.clip(dm * float(detail_strength) * 0.85, 0.0, 0.85)[..., np.newaxis]
+            filtered = np.clip(
+                filtered.astype(np.float32) * (1.0 - alpha) + image.astype(np.float32) * alpha, 0.0, 255.0
+            ).astype(np.uint8)
 
         # Apply histogram equalization only if requested
         if use_clahe:
