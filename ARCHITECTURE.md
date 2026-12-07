@@ -116,6 +116,39 @@ update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
 | `COLOR_COUNT` | INT | Palette size. For batches, the first frame. |
 | `PALETTE_CHART` | IMAGE | Printable numbered swatches with hex and RGB values. |
 | `COLORED_PREVIEW` | IMAGE | Unnumbered colored render of the final regions. |
+| `PBN_DATA` | PBN_DATA | Structured per-frame result bundle (`PBNBatchData`) for **Paint By Number Eval**. |
+
+## Evaluation node (`PBNEvalNode`)
+
+`PBNEvalNode` (`pbn_eval_node.py`, registered under `image/process` as **Paint By Number Eval**)
+evaluates `PBN_DATA` locally via `backend/evaluation/` without external APIs or double-wiring the source image.
+
+### Inputs and outputs
+
+| Socket | Direction | Type | Purpose |
+|---|---|---|---|
+| `pbn_data` | Input | `PBN_DATA` | Bundle from `PaintByNumberNode` (`SVGResult`, active `ProcessingParameters`, 512 px source thumbnail, input flatness, barrier map). |
+| `strictness` | Input | COMBO | Threshold profile: `lenient`, `balanced` (default), or `print_ready`. |
+| `overlay_mode` | Input | COMBO | `summary` (gaps + unlabeled + slivers), `color_error` (CIEDE2000 heatmap), `paintability` (region comfort map), or `gaps_and_edges`. |
+| `DIAGNOSTIC_IMAGE` | Output | IMAGE | Annotated BGR/RGB diagnostic overlay batch. |
+| `REPORT` | Output | STRING | Verdict (`PASS`/`WARN`/`FAIL`), 0–100 score breakdown, metrics, and suggested tweaks. |
+| `PASSED` | Output | BOOLEAN | `True` when zero `error`-severity issues exist. |
+| `SCORE` | Output | INT | Minimum 0–100 quality score across the batch. |
+
+### Evaluation engine (`backend/evaluation/`)
+
+- **`metrics.py`** computes hole-aware `fill_coverage` and `render_coverage` in `working_size`,
+  `micro_region_ratio`, inscribed-diameter `thin_sliver_ratio`, physical `mm` print legibility
+  (when `print_width_cm > 0`), palette duplicate/tiny-pot checks, source CIEDE2000 fidelity
+  (overall, chromatic `C* > 35`, and dark `L* < 30`), `edge_violation_ratio`, and `input_flatness`.
+- **`advisor.py`** applies a 2-stage conflict-resolved rule engine: Stage A checks input-style vs
+  preset alignment (`flat_art` vs photo smoothing), and Stage B merges targeted parameter fixes
+  by priority with mode guards (`custom_palette` and auto `k`). Scores decompose into Geometry (30),
+  Paintability (30), Color (25), and Structure (15, redistributed when no barriers exist).
+- **`overlay.py`** renders the 4 diagnostic overlay modes with a metrics header bar.
+- **`js/pbn_preview.js`** renders an inline `PBNEvalNode` status card and a 1-click
+  **Apply Suggested Settings** button that traverses `pbn_data` links (including `Reroute`s) to
+  update the upstream `PaintByNumberNode` (`preset` applied first, then overrides).
 
 ## Data flow
 
@@ -342,11 +375,13 @@ swatch, hex, RGB values (or paint name when `custom_palette` is used), and area 
 pbn_node/
 ├── __init__.py                  # V3 extension entry point
 ├── pbn_node.py                  # Node schema, decoding, presets, batch loop
+├── pbn_eval_node.py             # Paint By Number Eval node (V3)
 ├── pbn_pipeline.py              # Six-stage orchestrator (ImageProcessor)
 ├── pbn_renderer.py              # Raster adapter over SVGResult
 ├── backend/
 │   ├── models.py                # All shared dataclasses
 │   ├── palette_chart.py         # Printable swatch chart
+│   ├── evaluation/              # Shared metrics, rule advisor, diagnostic overlays
 │   ├── preprocessing/           # Bilateral, depth silhouettes, Retinex
 │   ├── quantization/            # LAB K-means, budget split, palette merge
 │   ├── segmentation/            # Guided smoothing, regions, shared borders
@@ -392,7 +427,7 @@ before collection, inserts the parent directory on `sys.path` so tests import
 
 ### Quality suite
 
-`tests/quality/metrics.py` computes:
+`tests/quality/metrics.py` is a thin wrapper over `backend/evaluation/metrics.py` and computes:
 
 | Metric | Meaning |
 |---|---|

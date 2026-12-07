@@ -366,5 +366,206 @@ app.registerExtension({
         }
       };
     }
+
+    if (nodeData.name === "PBNEvalNode") {
+      function findUpstreamPBNNode(node) {
+        const graph = app?.graph;
+        if (!graph || !node?.inputs) return null;
+        const pbnInput = node.inputs.find((inp) => inp.name === "pbn_data");
+        if (!pbnInput || pbnInput.link == null) return null;
+
+        let linkId = pbnInput.link;
+        for (let hop = 0; hop < 16 && linkId != null; hop++) {
+          const link = graph.links?.[linkId] || graph.getLink?.(linkId);
+          if (!link) return null;
+          const srcNode = graph.getNodeById?.(link.origin_id);
+          if (!srcNode) return null;
+          if (srcNode.comfyClass === "PaintByNumberNode") {
+            return srcNode;
+          }
+          if (srcNode.type === "Reroute" || srcNode.comfyClass === "Reroute") {
+            const rIn = srcNode.inputs?.[0];
+            linkId = rIn ? rIn.link : null;
+          } else {
+            return null;
+          }
+        }
+        return null;
+      }
+
+      const onNodeCreated = nodeType.prototype.onNodeCreated;
+      nodeType.prototype.onNodeCreated = function () {
+        onNodeCreated?.apply(this, arguments);
+
+        const card = document.createElement("div");
+        card.classList.add("pbn-eval-card");
+        card.style.display = "none";
+        card.style.flexDirection = "column";
+        card.style.gap = "6px";
+        card.style.padding = "8px";
+        card.style.borderRadius = "4px";
+        card.style.background = "var(--comfy-input-bg, rgba(0, 0, 0, 0.18))";
+        card.style.fontSize = "11px";
+        card.style.lineHeight = "1.35";
+        card.style.width = "100%";
+        card.style.boxSizing = "border-box";
+
+        const header = document.createElement("div");
+        header.style.display = "flex";
+        header.style.alignItems = "center";
+        header.style.justifyContent = "space-between";
+        header.style.gap = "8px";
+
+        const badge = document.createElement("span");
+        badge.style.padding = "2px 7px";
+        badge.style.borderRadius = "3px";
+        badge.style.fontWeight = "600";
+        badge.style.fontSize = "11px";
+
+        const scoreEl = document.createElement("span");
+        scoreEl.style.fontWeight = "600";
+
+        header.appendChild(badge);
+        header.appendChild(scoreEl);
+
+        const subRow = document.createElement("div");
+        subRow.style.display = "flex";
+        subRow.style.flexWrap = "wrap";
+        subRow.style.gap = "6px";
+        subRow.style.opacity = "0.85";
+        subRow.style.fontSize = "10px";
+
+        const issueList = document.createElement("div");
+        issueList.style.display = "flex";
+        issueList.style.flexDirection = "column";
+        issueList.style.gap = "3px";
+
+        const applyBtn = document.createElement("button");
+        applyBtn.type = "button";
+        applyBtn.textContent = "Apply Suggested Settings";
+        applyBtn.style.display = "none";
+        applyBtn.style.padding = "4px 8px";
+        applyBtn.style.fontSize = "11px";
+        applyBtn.style.cursor = "pointer";
+        applyBtn.style.borderRadius = "3px";
+        applyBtn.style.border = "1px solid rgba(255, 255, 255, 0.25)";
+        applyBtn.style.background = "rgba(70, 140, 230, 0.25)";
+        applyBtn.style.color = "inherit";
+        applyBtn.addEventListener("click", () => {
+          const suggested = this._pbnSuggestedParams || {};
+          const keys = Object.keys(suggested);
+          if (!keys.length) return;
+          const targetNode = findUpstreamPBNNode(this);
+          if (!targetNode || !targetNode.widgets) return;
+
+          // Apply preset first so its widget sync runs before any extra overrides
+          if (Object.prototype.hasOwnProperty.call(suggested, "preset")) {
+            const pw = targetNode.widgets.find((w) => w.name === "preset");
+            if (pw) {
+              pw.value = suggested.preset;
+              pw.callback?.call(pw, suggested.preset);
+            }
+          }
+          for (const [key, val] of Object.entries(suggested)) {
+            if (key === "preset") continue;
+            const w = targetNode.widgets.find((item) => item.name === key);
+            if (w) {
+              w.value = val;
+              w.callback?.call(w, val);
+            }
+          }
+          targetNode.setDirtyCanvas?.(true, true);
+          applyBtn.textContent = "Applied!";
+          app?.extensionManager?.toast?.add?.({
+            severity: "success",
+            summary: "PBN Eval",
+            detail: `Applied ${keys.length} setting(s) to Paint By Number`,
+            life: 2500,
+          });
+          setTimeout(() => {
+            applyBtn.textContent = "Apply Suggested Settings";
+          }, 1500);
+        });
+
+        card.appendChild(header);
+        card.appendChild(subRow);
+        card.appendChild(issueList);
+        card.appendChild(applyBtn);
+
+        this.pbn_eval_card = card;
+        this.pbn_eval_badge = badge;
+        this.pbn_eval_score = scoreEl;
+        this.pbn_eval_subrow = subRow;
+        this.pbn_eval_issues = issueList;
+        this.pbn_eval_apply_btn = applyBtn;
+        this._pbnSuggestedParams = {};
+
+        this.addDOMWidget("pbn_eval_card", "custom", card, {
+          serialize: false,
+          getValue() {
+            return "";
+          },
+          setValue(v) {},
+        });
+      };
+
+      const onExecuted = nodeType.prototype.onExecuted;
+      nodeType.prototype.onExecuted = function (message) {
+        onExecuted?.apply(this, arguments);
+        const payload = message?.pbn_eval?.[0];
+        if (!payload || !this.pbn_eval_card) return;
+
+        this.pbn_eval_card.style.display = "flex";
+        const verdict = payload.verdict || "PASS";
+        const palette = {
+          PASS: { bg: "#1f5f32", fg: "#d8f5df" },
+          WARN: { bg: "#785310", fg: "#fef0c7" },
+          FAIL: { bg: "#7d2222", fg: "#ffd8d8" },
+        }[verdict] || { bg: "#444", fg: "#fff" };
+
+        this.pbn_eval_badge.textContent = verdict;
+        this.pbn_eval_badge.style.background = palette.bg;
+        this.pbn_eval_badge.style.color = palette.fg;
+        this.pbn_eval_score.textContent = `Score: ${payload.score ?? 0}/100`;
+
+        const sub = payload.sub_scores || {};
+        const subParts = [
+          `Geo ${sub.geometry ?? 0}/30`,
+          `Paint ${sub.paintability ?? 0}/30`,
+          `Color ${sub.color ?? 0}/25`,
+        ];
+        if (Object.prototype.hasOwnProperty.call(sub, "structure")) {
+          subParts.push(`Struct ${sub.structure}/15`);
+        }
+        this.pbn_eval_subrow.textContent = subParts.join("  |  ");
+
+        this.pbn_eval_issues.innerHTML = "";
+        const issues = payload.issues || [];
+        if (!issues.length) {
+          const ok = document.createElement("div");
+          ok.textContent = "No issues detected.";
+          ok.style.opacity = "0.8";
+          this.pbn_eval_issues.appendChild(ok);
+        } else {
+          for (const issue of issues) {
+            const row = document.createElement("div");
+            const sev = (issue.severity || "info").toUpperCase();
+            row.textContent = `[${sev}] ${issue.title}`;
+            row.title = issue.detail || "";
+            this.pbn_eval_issues.appendChild(row);
+          }
+        }
+
+        const suggested = payload.suggested_params || {};
+        this._pbnSuggestedParams = suggested;
+        const hasTweaks = Object.keys(suggested).length > 0;
+        const canApply = hasTweaks && Boolean(findUpstreamPBNNode(this));
+        this.pbn_eval_apply_btn.style.display = canApply ? "block" : "none";
+
+        const minSize = this.computeSize();
+        this.setSize([Math.max(this.size[0], minSize[0]), Math.max(this.size[1], minSize[1])]);
+        this.setDirtyCanvas(true, true);
+      };
+    }
   },
 });

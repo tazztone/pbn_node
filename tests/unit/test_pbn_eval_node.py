@@ -104,3 +104,13 @@ class TestPBNEvalNode:
         assert f"[{strictness}]" in report
         assert isinstance(passed, bool)
         assert 0 <= score <= 100
+
+    def test_js_extension_registers_eval_card(self):
+        import os
+
+        js_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "js", "pbn_preview.js"))
+        with open(js_path, encoding="utf-8") as f:
+            js_src = f.read()
+        assert "PBNEvalNode" in js_src
+        assert "pbn_eval" in js_src
+        assert "Apply Suggested Settings" in js_src
