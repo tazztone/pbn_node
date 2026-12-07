@@ -1,0 +1,242 @@
+"""Unit tests for backend.evaluation (metrics, advisor, overlay)."""
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from shapely.geometry import Point, Polygon
+
+from pbn_node.backend.evaluation import (
+    EvaluationMetrics,
+    analyze_result,
+    evaluate_frame,
+    evaluate_metrics,
+    render_diagnostic_overlay,
+)
+from pbn_node.backend.models import ColorPalette, LabelData, ProcessingParameters, SVGResult
+from pbn_node.pbn_pipeline import ImageProcessor
+
+EXAMPLE_DIR = Path(__file__).parents[2] / "example_inputs"
+
+
+def _make_svg_result(
+    regions: dict[int, Polygon],
+    region_colors: dict[int, int] | None = None,
+    working_size: tuple[int, int] = (200, 200),
+    hex_colors: list[str] | None = None,
+    skipped_regions: set[int] | None = None,
+) -> SVGResult:
+    hex_list = hex_colors or ["#ff0000", "#0000ff"]
+    bgr_list = [[int(h[5:7], 16), int(h[3:5], 16), int(h[1:3], 16)] for h in hex_list]
+    bgr_arr = np.array(bgr_list, dtype=np.uint8).reshape(1, -1, 3)
+    lab_colors = cv2.cvtColor(bgr_arr, cv2.COLOR_BGR2LAB)[0].astype(np.float32)
+
+    palette = ColorPalette(colors=lab_colors, hex_colors=hex_list, color_count=len(hex_list))
+    skipped = skipped_regions or set()
+    positions = {}
+    font_sizes = {}
+    for rid, poly in regions.items():
+        if rid not in skipped:
+            c = poly.representative_point()
+            positions[rid] = Point(c.x, c.y)
+            font_sizes[rid] = 12
+
+    return SVGResult(
+        svg_content="<svg></svg>",
+        color_palette=palette,
+        processing_time=0.05,
+        region_count=len(regions),
+        label_count=len(positions),
+        cleaned_regions=regions,
+        label_data=LabelData(positions=positions, font_sizes=font_sizes, skipped_regions=skipped),
+        quantized=np.zeros((working_size[1], working_size[0], 3), dtype=np.uint8),
+        region_colors=region_colors or dict.fromkeys(regions, 0),
+        working_size=working_size,
+    )
+
+
+def test_working_size_coverage_handles_downscaled_inputs():
+    # Regions live in 128x128 working_size, even if caller passes larger image_shape
+    regions = {1: Polygon([(0, 0), (128, 0), (128, 128), (0, 128)])}
+    res = _make_svg_result(regions, working_size=(128, 128))
+    m = analyze_result(res, image_shape=(512, 512, 3))
+    assert m.working_width == 128
+    assert m.working_height == 128
+    assert m.fill_coverage > 0.99
+
+
+def test_hole_aware_fill_coverage_detects_missing_interior():
+    # 100x100 outer square with 40x40 hole (hole area = 1600 -> 16% missing)
+    outer = [(0, 0), (100, 0), (100, 100), (0, 100)]
+    hole = [(30, 30), (70, 30), (70, 70), (30, 70)]
+    poly_with_hole = Polygon(outer, [hole])
+    res = _make_svg_result({1: poly_with_hole}, working_size=(100, 100))
+    m = analyze_result(res)
+    assert 0.80 <= m.fill_coverage <= 0.86
+
+
+def test_thin_sliver_and_micro_region_detection():
+    # Region 1: large 180x180 square; Region 2: 2px-wide ribbon; Region 3: 6x6 micro square
+    r1 = Polygon([(0, 0), (180, 0), (180, 180), (0, 180)])
+    r2 = Polygon([(182, 0), (184, 0), (184, 150), (182, 150)])
+    r3 = Polygon([(190, 10), (196, 10), (196, 16), (190, 16)])
+    res = _make_svg_result({1: r1, 2: r2, 3: r3}, working_size=(200, 200), skipped_regions={2, 3})
+    params = ProcessingParameters(num_colors=2, min_region_width=5)
+    m = analyze_result(res, params)
+    assert 2 in m.thin_region_ids
+    assert 1 not in m.thin_region_ids
+    assert 3 in m.micro_region_ids
+    assert m.thin_sliver_count >= 1
+    assert m.micro_region_count >= 1
+
+
+def test_custom_palette_and_auto_k_suppress_invalid_tweaks():
+    regions = {
+        1: Polygon([(0, 0), (100, 0), (100, 200), (0, 200)]),
+        2: Polygon([(100, 0), (200, 0), (200, 200), (100, 200)]),
+    }
+    res = _make_svg_result(regions, region_colors={1: 0, 2: 1}, working_size=(200, 200))
+
+    # Synthetic metrics with high chromatic error + low efficiency
+    m = analyze_result(res)
+    m.chromatic_p95_delta_e = 28.0
+    m.dark_p95_delta_e = 26.0
+    m.mean_delta_e = 15.0
+    m.p95_delta_e = 25.0
+    m.color_efficiency = 0.4
+
+    # 1. custom_palette must never suggest K-means tweaks
+    cp_params = ProcessingParameters(num_colors=12, custom_palette="acrylic_12")
+    cp_rep = evaluate_metrics(m, cp_params, strictness="balanced")
+    for k in ("chroma_weight", "shadow_lift", "ciede2000_merge_thresh", "num_colors"):
+        assert k not in cp_rep.suggested_params
+
+    # 2. auto k (num_colors=None) must not emit PALETTE_OVER_COLLAPSED
+    auto_params = ProcessingParameters(num_colors=None)
+    auto_rep = evaluate_metrics(m, auto_params, strictness="balanced")
+    assert all(i.code != "PALETTE_OVER_COLLAPSED" for i in auto_rep.issues)
+
+
+def test_print_width_cm_flags_small_physical_details():
+    regions = {i: Polygon([(i * 10, 0), (i * 10 + 4, 0), (i * 10 + 4, 4), (i * 10, 4)]) for i in range(1, 20)}
+    res = _make_svg_result(regions, working_size=(400, 400))
+    # 400 px at 5 cm -> 0.125 mm/px -> 4x4 px = 0.25 mm^2 (< 2 mm^2)
+    params = ProcessingParameters(num_colors=2, print_width_cm=5.0)
+    m = analyze_result(res, params)
+    assert m.print_tiny_area_count == 19
+    rep = evaluate_metrics(m, params, strictness="balanced")
+    assert any(i.code == "PRINT_LEGIBILITY" for i in rep.issues)
+
+
+def test_conflict_resolution_flat_art_overrides_smoothing():
+    m = EvaluationMetrics(
+        working_width=512,
+        working_height=512,
+        total_regions=100,
+        speck_count=40,
+        speck_ratio=0.4,
+        micro_region_count=35,
+        micro_region_ratio=0.35,
+        thin_sliver_count=10,
+        thin_sliver_ratio=0.10,
+        largest_region_ratio=0.25,
+        labeled_count=85,
+        unlabeled_count=15,
+        label_coverage=0.85,
+        fill_coverage=0.99,
+        render_coverage=0.995,
+        renderer_delta=0.005,
+        actual_color_count=12,
+        requested_color_count=12,
+        color_efficiency=1.0,
+        input_flatness=0.85,
+    )
+    params = ProcessingParameters(num_colors=12, preset="balanced", use_bilateral=True, smoothing_kernel_size=9)
+    rep = evaluate_metrics(m, params, strictness="balanced")
+    assert rep.suggested_params.get("preset") == "flat_art"
+    # Must NOT emit conflicting photo smoothing override when preset="flat_art" is already suggested
+    assert "smoothing_kernel_size" not in rep.suggested_params
+
+
+def test_overlay_modes_return_valid_bgr_images():
+    regions = {
+        1: Polygon([(0, 0), (100, 0), (100, 128), (0, 128)]),
+        2: Polygon([(100, 0), (128, 0), (128, 128), (100, 128)]),
+    }
+    res = _make_svg_result(regions, region_colors={1: 0, 2: 1}, working_size=(128, 128), skipped_regions={2})
+    src = np.full((128, 128, 3), 120, dtype=np.uint8)
+    barrier = np.zeros((128, 128), dtype=np.float32)
+    barrier[:, 100] = 0.9
+
+    params = ProcessingParameters(num_colors=2)
+    rep = evaluate_frame(res, params, source_thumb_bgr=src, barrier_map=barrier)
+
+    for mode in ("summary", "color_error", "paintability", "gaps_and_edges"):
+        img = render_diagnostic_overlay(res, rep, source_thumb_bgr=src, barrier_map=barrier, overlay_mode=mode)
+        assert img.dtype == np.uint8
+        assert img.ndim == 3 and img.shape[2] == 3
+        assert img.shape[0] > 128  # includes header bar
+
+
+def test_topology_gaps_suggest_simplification_and_shared_borders():
+    m = EvaluationMetrics(
+        working_width=512,
+        working_height=512,
+        total_regions=50,
+        speck_count=2,
+        speck_ratio=0.04,
+        micro_region_count=2,
+        micro_region_ratio=0.04,
+        thin_sliver_count=0,
+        thin_sliver_ratio=0.0,
+        largest_region_ratio=0.25,
+        labeled_count=49,
+        unlabeled_count=1,
+        label_coverage=0.98,
+        fill_coverage=0.91,
+        render_coverage=0.98,
+        renderer_delta=0.07,
+        actual_color_count=12,
+        requested_color_count=12,
+        color_efficiency=1.0,
+    )
+    params = ProcessingParameters(num_colors=12, simplification=2.0, use_shared_borders=False)
+    rep = evaluate_metrics(m, params, strictness="balanced")
+    assert not rep.passed
+    assert rep.verdict == "FAIL"
+    assert rep.suggested_params.get("simplification") == 1.0
+    assert rep.suggested_params.get("use_shared_borders") is True
+
+
+@pytest.mark.parametrize("strictness", ["lenient", "balanced"])
+def test_calibration_on_example_fixtures(strictness):
+    cake_path = EXAMPLE_DIR / "cake-flat.png"
+    boat_path = EXAMPLE_DIR / "boat.webp"
+    if not cake_path.exists() or not boat_path.exists():
+        pytest.skip("Example fixtures not present")
+
+    from pbn_node.pbn_node import PRESETS
+
+    proc = ImageProcessor()
+
+    # 1. cake-flat.png with balanced passes; flat_art (no smoothing) flags fragmentation
+    cake = cv2.imread(str(cake_path))
+    p_bal = ProcessingParameters(num_colors=16, preset="balanced", **PRESETS["balanced"])
+    res_bal = proc.process_array(cake, p_bal)
+    rep_bal = evaluate_frame(res_bal, p_bal, strictness=strictness, source_thumb_bgr=cv2.resize(cake, (512, 512)))
+    assert rep_bal.passed, f"cake-flat balanced failed on {strictness}: {rep_bal.summary_text}"
+    assert rep_bal.score >= 65
+
+    p_flat = ProcessingParameters(num_colors=16, preset="flat_art", **PRESETS["flat_art"])
+    res_flat = proc.process_array(cake, p_flat)
+    rep_flat = evaluate_frame(res_flat, p_flat, strictness=strictness, source_thumb_bgr=cv2.resize(cake, (512, 512)))
+    assert not rep_flat.passed
+    assert "min_region_size" in rep_flat.suggested_params
+
+    # 2. boat.webp with balanced passes cleanly
+    boat = cv2.imread(str(boat_path))
+    res_boat = proc.process_array(boat, p_bal)
+    rep_boat = evaluate_frame(res_boat, p_bal, strictness=strictness, source_thumb_bgr=cv2.resize(boat, (512, 512)))
+    assert rep_boat.passed, f"boat balanced failed on {strictness}: {rep_boat.summary_text}"
+    assert rep_boat.score >= 80
