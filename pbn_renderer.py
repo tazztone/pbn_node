@@ -2,6 +2,8 @@
 Raster renderer for Paint-by-Numbers results.
 """
 
+import math
+
 import cv2
 import numpy as np
 from shapely.geometry import LineString, Polygon
@@ -252,6 +254,49 @@ class PBNRenderer:
                 cv2.FONT_HERSHEY_SIMPLEX,
                 font_scale,
                 text_color,
+                text_thickness,
+                cv2.LINE_AA,
+            )
+
+        # Draw leader/callout lines and labels
+        h_c, w_c = canvas.shape[:2]
+        leader_color = (0, 0, 0) if is_colored else line_bgr
+        leader_lw = max(1, int(round(0.6 * scale_avg)))
+        dot_r = max(1, int(round(1.5 * scale_avg)))
+        for region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
+            ax, ay = round(anchor.x * scale_x), round(anchor.y * scale_y)
+            tx, ty = round(text_pt.x * scale_x), round(text_pt.y * scale_y)
+            dx, dy = float(tx - ax), float(ty - ay)
+            dist = math.hypot(dx, dy)
+            trim = font_size * 0.65 * scale_avg
+            if dist > trim + 1.0:
+                ex = round(tx - (dx / dist) * trim)
+                ey = round(ty - (dy / dist) * trim)
+                cv2.line(canvas, (ax, ay), (ex, ey), leader_color, leader_lw, cv2.LINE_AA)
+            cv2.circle(canvas, (ax, ay), dot_r, leader_color, -1, cv2.LINE_AA)
+
+            if region_colors and region_id in region_colors and palette.hex_colors:
+                label_text = str(region_colors[region_id] + 1)
+            else:
+                label_text = "?"
+
+            if is_colored and 0 <= ty < h_c and 0 <= tx < w_c:
+                b, g, r = [int(v) for v in canvas[ty, tx]]
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                t_color = (255, 255, 255) if lum < 128 else (0, 0, 0)
+            else:
+                t_color = leader_color
+
+            font_scale = (font_size * scale_avg) / 24.0
+            (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_thickness)
+            org = (tx - tw // 2, ty + th // 2)
+            cv2.putText(
+                canvas,
+                label_text,
+                org,
+                cv2.FONT_HERSHEY_SIMPLEX,
+                font_scale,
+                t_color,
                 text_thickness,
                 cv2.LINE_AA,
             )

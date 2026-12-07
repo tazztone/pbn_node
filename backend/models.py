@@ -153,6 +153,7 @@ class LabelData:
     font_sizes: dict[int, int]  # Region ID -> Primary font size
     skipped_regions: set[int]  # Regions too small for labels
     extra_labels: dict[int, list[tuple[Point, int]]] = field(default_factory=dict)
+    leader_labels: dict[int, tuple[Point, Point, int]] = field(default_factory=dict)
 
     def iter_all_labels(self) -> Iterator[tuple[int, Point, int]]:
         """Yield (region_id, point, font_size) for every primary and secondary label."""
@@ -161,6 +162,11 @@ class LabelData:
                 yield (region_id, position, self.font_sizes[region_id])
             for extra_pt, extra_fs in self.extra_labels.get(region_id, ()):
                 yield (region_id, extra_pt, extra_fs)
+
+    def iter_leader_labels(self) -> Iterator[tuple[int, Point, Point, int]]:
+        """Yield (region_id, anchor_point, text_point, font_size) for leader/callout labels."""
+        for region_id, (anchor_pt, text_pt, font_size) in self.leader_labels.items():
+            yield (region_id, anchor_pt, text_pt, font_size)
 
 
 @dataclass

@@ -24,6 +24,7 @@ class LabelPlacer:
         label_mode: str = "polylabel",
         lineart: np.ndarray | None = None,
         numbers_density: float = 1.0,
+        enable_leader_lines: bool = True,
     ):
         """Initialize label placer with default parameters.
 
@@ -31,6 +32,7 @@ class LabelPlacer:
             label_mode: "polylabel" or "centroid"
             lineart: Optional edge weight map for label exclusion
             numbers_density: Controls repeated labels in large/winding regions (0 = off)
+            enable_leader_lines: Place callout/leader labels for small skipped regions
         """
         self.initial_precision = 1.0
         self.min_precision = 0.01
@@ -43,6 +45,7 @@ class LabelPlacer:
         self.label_mode = label_mode
         self.lineart = lineart
         self.numbers_density = float(numbers_density)
+        self.enable_leader_lines = enable_leader_lines
         self._exclusion_mask: np.ndarray | None = None
 
         if lineart is not None:
@@ -604,9 +607,79 @@ class LabelPlacer:
                 # Skip this region if placement fails
                 skipped_regions.add(region_id)
 
+        leader_labels: dict[int, tuple[Point, Point, int]] = {}
+        if self.enable_leader_lines and skipped_regions:
+            min_leader_area = max(12.0, 16.0 * area_scale)
+            host_area_floor = 300.0 * area_scale
+            host_polys = [
+                (rid, poly, poly.bounds)
+                for rid, poly in sorted_regions
+                if poly is not None and not poly.is_empty and poly.is_valid and poly.area >= host_area_floor
+            ]
+            if host_polys:
+                margin = max(12, int(eff_tiny_fs * 1.2))
+                radii = (18.0 * res_scale, 28.0 * res_scale, 40.0 * res_scale)
+                angles = [i * (math.pi / 8.0) for i in range(16)]
+                excl_h, excl_w = self._exclusion_mask.shape[:2] if self._exclusion_mask is not None else (0, 0)
+                min_b_dist = eff_tiny_fs * 0.7
+
+                skipped_sorted = sorted(
+                    skipped_regions,
+                    key=lambda rid: (
+                        regions[rid].area if (regions.get(rid) is not None and not regions[rid].is_empty) else -1.0
+                    ),
+                    reverse=True,
+                )
+                for rid in skipped_sorted:
+                    poly = regions.get(rid)
+                    if poly is None or not poly.is_valid or poly.is_empty or poly.area < min_leader_area:
+                        continue
+                    try:
+                        anchor = poly.representative_point()
+                    except Exception:
+                        continue
+
+                    best_pt: Point | None = None
+                    best_score = float("-inf")
+                    for r in radii:
+                        for ang in angles:
+                            tx = float(anchor.x) + r * math.cos(ang)
+                            ty = float(anchor.y) + r * math.sin(ang)
+                            if width is not None and height is not None:
+                                if tx < margin or tx > width - margin or ty < margin or ty > height - margin:
+                                    continue
+                            if self._exclusion_mask is not None:
+                                ix, iy = int(round(tx)), int(round(ty))
+                                if 0 <= iy < excl_h and 0 <= ix < excl_w and self._exclusion_mask[iy, ix] > 0:
+                                    continue
+                            if self._is_overlapping(tx, ty, eff_tiny_fs, placed_coords):
+                                continue
+                            cand_pt = Point(tx, ty)
+                            if poly.contains(cand_pt):
+                                continue
+                            for h_rid, h_poly, (bx0, by0, bx1, by1) in host_polys:
+                                if h_rid == rid or tx < bx0 or tx > bx1 or ty < by0 or ty > by1:
+                                    continue
+                                if not h_poly.contains(cand_pt):
+                                    continue
+                                b_dist = float(cand_pt.distance(h_poly.boundary))
+                                if b_dist < min_b_dist:
+                                    continue
+                                score = min(b_dist, 20.0) - 0.15 * r
+                                if score > best_score:
+                                    best_score = score
+                                    best_pt = cand_pt
+                                break
+
+                    if best_pt is not None:
+                        leader_labels[rid] = (anchor, best_pt, eff_tiny_fs)
+                        placed_coords.append((float(best_pt.x), float(best_pt.y), eff_tiny_fs))
+                        skipped_regions.discard(rid)
+
         return LabelData(
             positions=positions,
             font_sizes=font_sizes,
             skipped_regions=skipped_regions,
             extra_labels=extra_labels,
+            leader_labels=leader_labels,
         )

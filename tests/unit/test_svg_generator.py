@@ -233,3 +233,33 @@ class TestSVGGenerator:
             colored_outline_opacity=0.0,
         )
         assert "stroke-opacity=" not in svg_without
+
+    def test_generate_svg_renders_leader_labels_print_and_colored(self, svg_generator, mock_regions, mock_colors):
+        labels = LabelData(
+            positions={1: Point(5, 5)},
+            font_sizes={1: 12},
+            skipped_regions=set(),
+            leader_labels={2: (Point(15, 5), Point(35, 5), 6)},
+        )
+        svg_print = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            print_mode=True,
+        )
+        assert "<line " in svg_print
+        assert "<circle " in svg_print
+        assert ">2</text>" in svg_print
+
+        svg_colored = svg_generator.generate_svg(
+            regions=mock_regions,
+            labels=labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1},
+            print_mode=False,
+        )
+        assert "<line " in svg_colored
+        assert "<circle " in svg_colored
+        assert 'paint-order="stroke"' in svg_colored
+        assert ">2</text>" in svg_colored

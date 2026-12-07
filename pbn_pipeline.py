@@ -419,7 +419,7 @@ class ImageProcessor:
             color_palette=palette,
             processing_time=processing_time,
             region_count=len(cleaned_regions),
-            label_count=len(label_data.positions),
+            label_count=len(label_data.positions) + len(label_data.leader_labels),
             cleaned_regions=cleaned_regions,
             label_data=label_data,
             quantized=quantized,

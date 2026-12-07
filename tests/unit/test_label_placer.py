@@ -335,3 +335,19 @@ class TestLabelPlacer:
         ld2 = placer2.place_labels({1: big_ring, 2: small}, width=160, height=160)
         assert 1 in ld2.positions and 2 in ld2.positions
         assert ld2.font_sizes[2] == placer2.tiny_font_size
+
+    def test_leader_line_recovers_small_enclosed_region(self):
+        """A small high-contrast region (area ~25 px²) inside a large host receives a leader callout."""
+        host = Polygon([(0, 0), (120, 0), (120, 120), (0, 120)], [[(55, 55), (60, 55), (60, 60), (55, 60)]])
+        tiny = Polygon([(55, 55), (60, 55), (60, 60), (55, 60)])  # area=25 < eff_tiny=80, >= min_leader=16
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0, enable_leader_lines=True)
+        ld = placer.place_labels({1: host, 2: tiny}, width=120, height=120)
+
+        assert 1 in ld.positions
+        assert 2 not in ld.positions  # positions stays strictly interior
+        assert 2 not in ld.skipped_regions
+        assert 2 in ld.leader_labels
+        anchor, text_pt, fs = ld.leader_labels[2]
+        assert tiny.contains(anchor) or tiny.covers(anchor)
+        assert host.contains(text_pt)
+        assert fs == placer.tiny_font_size

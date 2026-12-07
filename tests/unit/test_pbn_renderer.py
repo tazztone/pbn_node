@@ -227,3 +227,25 @@ class TestPBNRenderer:
         # Interior stays pure white; shared border at x=15 is darkened by ~50%
         assert np.array_equal(canvas[15, 5], [255, 255, 255])
         assert int(canvas[15, 15, 0]) < 160
+
+    def test_render_draws_leader_labels(self, renderer, palette):
+        regions = {1: Polygon([(0, 0), (60, 0), (60, 60), (0, 60)])}
+        labels = LabelData(
+            positions={},
+            font_sizes={},
+            skipped_regions=set(),
+            leader_labels={1: (Point(10, 30), Point(45, 30), 8)},
+        )
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            60,
+            60,
+            mode="outline",
+            region_colors={1: 0},
+            draw_labels=True,
+        )
+        # Anchor dot at (10, 30) and leader line pixels should be drawn dark on white outline canvas
+        assert int(canvas[30, 10, 0]) < 128
+        assert int(canvas[30, 20, 0]) < 128

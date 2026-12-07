@@ -330,7 +330,7 @@ def analyze_result(
     thin_sliver_count = len(thin_region_ids)
     thin_sliver_ratio = thin_sliver_count / total_regions if total_regions > 0 else 0.0
 
-    labeled_count = len(result.label_data.positions)
+    labeled_count = len(result.label_data.positions) + len(result.label_data.leader_labels)
     unlabeled_count = len(result.label_data.skipped_regions)
     label_coverage = labeled_count / total_regions if total_regions > 0 else 1.0
 

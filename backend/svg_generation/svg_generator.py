@@ -2,6 +2,8 @@
 SVG generation module for creating optimized paint-by-number templates.
 """
 
+import math
+
 from shapely.geometry import Polygon
 
 from ..models import ColorPalette, LabelData
@@ -192,11 +194,33 @@ class SVGGenerator:
                 luminance = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
                 color_idx_to_text_color[color_idx] = "#ffffff" if luminance < 128 else "#000000"
 
+        # Add leader/callout lines before labels so text renders cleanly on top
+        prec = self.coordinate_precision
+        if labels.leader_labels:
+            leader_stroke = eff_stroke_color if print_mode else "#000000"
+            opacity_attr = "" if print_mode else ' stroke-opacity="0.75"'
+            svg_parts.append(f'  <g fill="none" stroke="{leader_stroke}"{opacity_attr} stroke-width="0.6">\n')
+            for _region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
+                ax, ay = float(anchor.x), float(anchor.y)
+                tx, ty = float(text_pt.x), float(text_pt.y)
+                dx, dy = tx - ax, ty - ay
+                dist = math.hypot(dx, dy)
+                trim = float(font_size) * 0.65
+                if dist > trim + 1.0:
+                    ex = tx - (dx / dist) * trim
+                    ey = ty - (dy / dist) * trim
+                    svg_parts.append(
+                        f'    <line x1="{ax:.{prec}f}" y1="{ay:.{prec}f}" x2="{ex:.{prec}f}" y2="{ey:.{prec}f}" />\n'
+                    )
+                svg_parts.append(
+                    f'    <circle cx="{ax:.{prec}f}" cy="{ay:.{prec}f}" r="1.0" '
+                    f'fill="{leader_stroke}" stroke="none" />\n'
+                )
+            svg_parts.append("  </g>\n")
+
         # Add labels
         svg_parts.append('  <g font-family="Arial, sans-serif" text-anchor="middle" ')
         svg_parts.append('dominant-baseline="middle">\n')
-
-        prec = self.coordinate_precision
 
         for region_id, position, font_size in labels.iter_all_labels():
             x = position.x
@@ -220,6 +244,27 @@ class SVGGenerator:
             svg_parts.append(f'y="{y:.{prec}f}" ')
             svg_parts.append(f'fill="{text_color}" ')
             svg_parts.append(f'font-size="{font_size}">{label_text}</text>\n')
+
+        for region_id, _anchor, text_pt, font_size in labels.iter_leader_labels():
+            x, y = float(text_pt.x), float(text_pt.y)
+            label_text = str(region_id)
+            text_idx_attr = ""
+            if region_colors and region_id in region_colors:
+                color_idx = region_colors[region_id]
+                label_text = str(color_idx + 1)
+                text_idx_attr = f' data-color-index="{color_idx + 1}"'
+
+            if print_mode:
+                svg_parts.append(
+                    f'    <text{text_idx_attr} x="{x:.{prec}f}" y="{y:.{prec}f}" '
+                    f'fill="{eff_stroke_color}" font-size="{font_size}">{label_text}</text>\n'
+                )
+            else:
+                svg_parts.append(
+                    f'    <text{text_idx_attr} x="{x:.{prec}f}" y="{y:.{prec}f}" '
+                    f'fill="#000000" stroke="#ffffff" stroke-width="1.5" paint-order="stroke" '
+                    f'font-size="{font_size}">{label_text}</text>\n'
+                )
 
         svg_parts.append("  </g>\n")
 
