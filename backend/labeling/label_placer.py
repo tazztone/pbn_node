@@ -284,6 +284,13 @@ class LabelPlacer:
         return dt, float(minx), float(miny), float(scale)
 
     @staticmethod
+    def _overlap_radii(font_size: int, other_font_size: int) -> tuple[float, float]:
+        """Return glyph-proportionate half-extent collision distances (dx, dy)."""
+        min_dx = max(7.0, 0.65 * (font_size + other_font_size) + 2.0)
+        min_dy = max(6.0, 0.48 * (font_size + other_font_size) + 2.0)
+        return min_dx, min_dy
+
+    @staticmethod
     def _is_overlapping(
         px: float,
         py: float,
@@ -291,8 +298,8 @@ class LabelPlacer:
         placed_coords: list[tuple[float, float, int]],
     ) -> bool:
         for ox, oy, ofs in placed_coords:
-            min_dist = max(10.0, (font_size + ofs) * 0.9)
-            if math.hypot(px - ox, py - oy) < min_dist:
+            min_dx, min_dy = LabelPlacer._overlap_radii(font_size, ofs)
+            if abs(px - ox) < min_dx and abs(py - oy) < min_dy:
                 return True
         return False
 
@@ -317,13 +324,14 @@ class LabelPlacer:
         maxy = miny + gh / scale
 
         for ox, oy, ofs in placed_coords:
-            min_dist = max(10.0, (font_size + ofs) * 0.9)
-            if ox < minx - min_dist or ox > maxx + min_dist or oy < miny - min_dist or oy > maxy + min_dist:
+            min_dx, min_dy = self._overlap_radii(font_size, ofs)
+            if ox < minx - min_dx or ox > maxx + min_dx or oy < miny - min_dy or oy > maxy + min_dy:
                 continue
             lx = int(round((ox - minx) * scale))
             ly = int(round((oy - miny) * scale))
-            r_px = max(1, int(math.ceil(min_dist * scale)))
-            cv2.circle(dt, (lx, ly), r_px, 0.0, -1)
+            rx_px = max(1, int(math.ceil(min_dx * scale)))
+            ry_px = max(1, int(math.ceil(min_dy * scale)))
+            cv2.rectangle(dt, (lx - rx_px, ly - ry_px), (lx + rx_px, ly + ry_px), 0.0, -1)
 
         max_val = float(dt.max())
         if max_val < max(2.0, font_size * 0.35):
@@ -395,12 +403,14 @@ class LabelPlacer:
         cv2.circle(dt, (px0, py0), max(1, int(math.ceil(spacing * scale))), 0.0, -1)
 
         for ox, oy, ofs in placed_coords:
-            min_dist = max(10.0, (eff_max_fs + ofs) * 0.9)
-            if ox < minx - min_dist or ox > maxx + min_dist or oy < miny - min_dist or oy > maxy + min_dist:
+            min_dx, min_dy = self._overlap_radii(eff_max_fs, ofs)
+            if ox < minx - min_dx or ox > maxx + min_dx or oy < miny - min_dy or oy > maxy + min_dy:
                 continue
             lx = int(round((ox - minx) * scale))
             ly = int(round((oy - miny) * scale))
-            cv2.circle(dt, (lx, ly), max(1, int(math.ceil(min_dist * scale))), 0.0, -1)
+            rx_px = max(1, int(math.ceil(min_dx * scale)))
+            ry_px = max(1, int(math.ceil(min_dy * scale)))
+            cv2.rectangle(dt, (lx - rx_px, ly - ry_px), (lx + rx_px, ly + ry_px), 0.0, -1)
 
         extras: list[tuple[Point, int]] = []
         spacing_px = max(1, int(math.ceil(spacing * scale)))
@@ -539,17 +549,32 @@ class LabelPlacer:
                             fpx, fpy = clamped_x, clamped_y
                             label_position = clamped_pt
 
-                # Prevent label overlapping/clumping with font-size-proportional spacing;
-                # nudge along the polygon's distance-transform ridge before giving up
+                # Prevent label overlapping/clumping with glyph-proportionate AABB spacing;
+                # nudge along the polygon's distance-transform ridge, then retry with shrunk font
                 if self._is_overlapping(fpx, fpy, font_size, placed_coords):
                     nudged = self._find_non_overlapping_position(
                         polygon, font_size, placed_coords, width=width, height=height
                     )
-                    if nudged is None:
+                    if nudged is not None:
+                        label_position, _ = nudged
+                        fpx, fpy = float(label_position.x), float(label_position.y)
+                    elif font_size > eff_tiny_fs:
+                        shrunk_fs = eff_tiny_fs
+                        if not self._is_overlapping(fpx, fpy, shrunk_fs, placed_coords):
+                            font_size = shrunk_fs
+                        else:
+                            nudged_small = self._find_non_overlapping_position(
+                                polygon, shrunk_fs, placed_coords, width=width, height=height
+                            )
+                            if nudged_small is None:
+                                skipped_regions.add(region_id)
+                                continue
+                            label_position, _ = nudged_small
+                            fpx, fpy = float(label_position.x), float(label_position.y)
+                            font_size = shrunk_fs
+                    else:
                         skipped_regions.add(region_id)
                         continue
-                    label_position, _ = nudged
-                    fpx, fpy = float(label_position.x), float(label_position.y)
 
                 positions[region_id] = label_position
                 font_sizes[region_id] = font_size

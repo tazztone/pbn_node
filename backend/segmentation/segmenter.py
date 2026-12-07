@@ -3,6 +3,7 @@ Region segmentation module implementing direct color segmentation and shared bor
 """
 
 import heapq
+import math
 
 import cv2
 import networkx as nx
@@ -321,7 +322,7 @@ class RegionSegmenter:
                         best_nb = c_nb
                         best_cnt = int(cnt)
 
-                hard_floor = max(6, min(12, (self.min_region_size or 80) // 10))
+                hard_floor = max(6, min(36, (self.min_region_size or 80) // 5))
                 if self.contrast_merge_thresh > 0.0 and area >= hard_floor and best_d_col >= self.contrast_merge_thresh:
                     continue
 
@@ -642,7 +643,18 @@ class RegionSegmenter:
                     return int(round(min_region_size * depth_boost))
                 return min_region_size
 
-            base_min_r = 0.5 * (float(self.min_region_width) + 2.0) if compute_radius else 0.0
+            geom_dim = math.sqrt(float(w) * float(h))
+            res_scale = 1.0 if geom_dim < 450.0 else max(0.5, min(3.0, geom_dim / 1024.0))
+            eff_tiny_fs = max(4, int(round(5 * res_scale)))
+            label_min_r = max(3.5, eff_tiny_fs * 0.65)
+            base_min_r = (
+                max(
+                    0.5 * (float(self.min_region_width) + 2.0),
+                    label_min_r + 0.35 if res_scale > 1.0 else label_min_r,
+                )
+                if compute_radius
+                else 0.0
+            )
 
             def _eff_min_radius(u: int) -> float:
                 if base_min_r <= 0.0:
@@ -652,7 +664,7 @@ class RegionSegmenter:
                     return max(1.0, base_min_r * (1.0 - 0.65 * imp_u))
                 return base_min_r
 
-            hard_floor = max(6, min(12, min_region_size // 10))
+            hard_floor = max(6, min(36, min_region_size // 5))
 
             def _min_neighbor_delta_e(u: int) -> float:
                 if color_dist_matrix is None:
@@ -1213,6 +1225,10 @@ class RegionSegmenter:
         region_ids = np.unique(segmented)
         region_ids = region_ids[region_ids > 0]
 
+        h_seg, w_seg = segmented.shape[:2]
+        eff_min = self.min_region_size if self.min_region_size is not None else max(10, (h_seg * w_seg) // 10000)
+        secondary_floor = max(8.0, min(40.0, eff_min * 0.25))
+
         # Use a safe counter for new island IDs to avoid collisions
         next_id = int(np.max(region_ids)) + 1 if len(region_ids) > 0 else 1
 
@@ -1266,14 +1282,16 @@ class RegionSegmenter:
                         parts = [poly] if poly.geom_type == "Polygon" else list(poly.geoms)
 
                         for part in parts:
-                            if part.geom_type == "Polygon" and part.is_valid and part.area >= 1.0:
-                                if not assigned_primary:
-                                    regions[region_id] = part
-                                    assigned_primary = True
-                                else:
-                                    regions[next_id] = part
-                                    updated_region_colors[next_id] = color_idx
-                                    next_id += 1
+                            if part.geom_type == "Polygon" and part.is_valid:
+                                min_part_area = secondary_floor if assigned_primary else 1.0
+                                if part.area >= min_part_area:
+                                    if not assigned_primary:
+                                        regions[region_id] = part
+                                        assigned_primary = True
+                                    else:
+                                        regions[next_id] = part
+                                        updated_region_colors[next_id] = color_idx
+                                        next_id += 1
                     except Exception:
                         continue
         return regions, updated_region_colors
@@ -1287,4 +1305,20 @@ class RegionSegmenter:
         for region_id, polygon in sorted(regions.items(), key=lambda item: item[1].area, reverse=True):
             pts = np.array(polygon.exterior.coords, dtype=np.int32)
             cv2.fillPoly(matrix, [pts], int(region_id))
+        if np.any(matrix == 0) and np.any(matrix > 0):
+            for _ in range(4):
+                zeros = matrix == 0
+                if not np.any(zeros):
+                    break
+                filled = matrix.copy()
+                for src_s, dst_s in (
+                    ((slice(1, None), slice(None)), (slice(None, -1), slice(None))),
+                    ((slice(None, -1), slice(None)), (slice(1, None), slice(None))),
+                    ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                    ((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                ):
+                    avail = (filled[src_s] == 0) & (matrix[dst_s] > 0)
+                    if np.any(avail):
+                        filled[src_s][avail] = matrix[dst_s][avail]
+                matrix = filled
         return matrix

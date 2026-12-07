@@ -242,25 +242,23 @@ class TestLabelPlacer:
 
     def test_collision_nudging_recovers_overlapping_label(self):
         """When two adjacent regions have colliding primary labels, the second is nudged instead of dropped."""
-        import math
-
-        # Region 1 (larger): 100x20 strip at y=[0, 20], center ~(50, 10)
-        # Region 2 (smaller): 90x20 strip at y=[20, 40], center ~(50, 30) -> distance 20 < min_dist (~21.6)
-        r1 = Polygon([(0, 0), (100, 0), (100, 20), (0, 20)])
-        r2 = Polygon([(5, 20), (95, 20), (95, 40), (5, 40)])
+        # Region 1 (larger): 100x12 strip at y=[0, 12], center ~(50, 6)
+        # Region 2 (smaller): 90x12 strip at y=[12, 24], center ~(50, 18) -> dy=12 < min_dy (~15.4)
+        r1 = Polygon([(0, 0), (100, 0), (100, 12), (0, 12)])
+        r2 = Polygon([(5, 12), (95, 12), (95, 24), (5, 24)])
         placer = LabelPlacer(label_mode="centroid", numbers_density=0.0)
-        # Make font sizes large enough that centers (50, 10) and (50, 30) collide
+        # Make font sizes large enough that centers (50, 6) and (50, 18) collide
         placer.min_font_size = 12
         placer.font_size_factor = 1.4
 
-        label_data = placer.place_labels({1: r1, 2: r2}, width=100, height=40)
+        label_data = placer.place_labels({1: r1, 2: r2}, width=100, height=24)
         assert 1 in label_data.positions
         assert 2 in label_data.positions
         assert 2 not in label_data.skipped_regions
         assert r2.contains(label_data.positions[2])
         p1, p2 = label_data.positions[1], label_data.positions[2]
-        min_dist = max(10.0, (label_data.font_sizes[1] + label_data.font_sizes[2]) * 0.9)
-        assert math.hypot(p1.x - p2.x, p1.y - p2.y) >= min_dist
+        min_dx, min_dy = LabelPlacer._overlap_radii(label_data.font_sizes[1], label_data.font_sizes[2])
+        assert abs(p1.x - p2.x) >= min_dx or abs(p1.y - p2.y) >= min_dy
 
     def test_numbers_density_places_extra_labels_in_large_region(self):
         """Large wide region receives spaced secondary labels when numbers_density > 0 and none when 0."""
@@ -316,3 +314,24 @@ class TestLabelPlacer:
         ld = placer.place_labels({1: ribbon}, width=100, height=100)
         assert 1 not in ld.positions
         assert 1 in ld.skipped_regions
+
+    def test_aabb_overlap_avoids_false_collision_and_shrink_retry_saves_label(self):
+        """Vertically stacked labels clear under AABB; colliding labels shrink to tiny_font_size before skipping."""
+        # Two 120x18 strips at y=[0, 18] and y=[18, 36], centers (60, 9) and (60, 27) -> dy=18
+        # With font_size=12, min_dy = 0.48*(24)+2 = 13.52 < 18, so no false overlap!
+        s1 = Polygon([(0, 0), (120, 0), (120, 18), (0, 18)])
+        s2 = Polygon([(0, 18), (110, 18), (110, 36), (0, 36)])
+        placer = LabelPlacer(label_mode="centroid", numbers_density=0.0)
+        placer.min_font_size = 12
+        ld = placer.place_labels({1: s1, 2: s2}, width=120, height=36)
+        assert 1 in ld.positions and 2 in ld.positions
+
+        # Shrink retry: 20x8 box (area=160, r=4 -> fs=8) inside 160x160 ring (centroid ~(80, 79.9), r=46 -> fs=24).
+        # At fs=8, min_dy=17.36 and nudging within dt>=2.8 only reaches y=97.2 (dy=17.3 < 17.36 -> fails).
+        # Shrinking to tiny_font_size=5 lowers min_dy to 15.92 and nudging (dt>=2.0) succeeds!
+        big_ring = Polygon([(0, 0), (160, 0), (160, 160), (0, 160)], [[(70, 92), (90, 92), (90, 100), (70, 100)]])
+        small = Polygon([(70, 92), (90, 92), (90, 100), (70, 100)])
+        placer2 = LabelPlacer(label_mode="centroid", numbers_density=0.0)
+        ld2 = placer2.place_labels({1: big_ring, 2: small}, width=160, height=160)
+        assert 1 in ld2.positions and 2 in ld2.positions
+        assert ld2.font_sizes[2] == placer2.tiny_font_size

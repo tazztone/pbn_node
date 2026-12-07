@@ -3,6 +3,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 import pytest
+from shapely.geometry import Polygon
 
 from pbn_node.backend.segmentation.segmenter import RegionSegmenter
 
@@ -140,3 +141,23 @@ def test_thin_diagonal_cleanup_removes_thin_sliver_and_preserves_thick_and_vetoe
     seg_veto = RegionSegmenter(min_region_width=5, edge_weight_map=edge_map, lineart_strength=0.8)
     cleaned_veto = seg_veto._thin_region_cleanup(mat, min_width=5)
     assert np.any(cleaned_veto == 2), "Strong edge barrier should protect thin diagonal feature"
+
+
+@pytest.mark.unit
+def test_regions_to_matrix_fills_seams_and_extract_polygons_filters_tiny_split_crumbs():
+    """_regions_to_matrix leaves 0 unfilled seam pixels; _extract_polygons drops tiny secondary crumbs."""
+    # Two adjacent polygons with a 2px gap between them -> 4-neighbor propagation fills the gap
+    p1 = Polygon([(0, 0), (18, 0), (18, 40), (0, 40)])
+    p2 = Polygon([(21, 0), (40, 0), (40, 40), (21, 40)])
+    seg = RegionSegmenter(min_region_size=80)
+    mat = seg._regions_to_matrix({1: p1, 2: p2}, (40, 40))
+    assert not np.any(mat == 0)
+
+    # Bowtie-like mask producing a large primary part and a tiny 2x2 secondary island for the same region ID
+    segmented = np.ones((40, 40), dtype=np.int32)
+    segmented[5:25, 5:25] = 2
+    segmented[30:32, 30:32] = 2  # 4 px² secondary island (< secondary_floor)
+    regions, _colors = seg._extract_polygons(segmented, {1: 0, 2: 1})
+    # Only the primary region 2 is kept; the 4px² secondary crumb is dropped
+    assert 2 in regions
+    assert len(regions) == 2
