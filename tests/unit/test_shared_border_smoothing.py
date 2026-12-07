@@ -95,3 +95,53 @@ def test_shared_partition_unsmoothed_preserves_crisp_corners():
     for b_list in borders.values():
         assert len(b_list) == 1
         assert len(b_list[0].coords) == 2
+
+
+@pytest.mark.unit
+def test_pipeline_quadratic_svg_reduces_size_and_preserves_coverage():
+    img = np.zeros((160, 160, 3), dtype=np.uint8)
+    for y in range(160):
+        for x in range(160):
+            if (x - 80) ** 2 + (y - 80) ** 2 < 50**2:
+                img[y, x] = [40, 200, 60]
+            elif x + y > 160:
+                img[y, x] = [200, 80, 40]
+            else:
+                img[y, x] = [40, 60, 210]
+
+    proc = ImageProcessor()
+    p_quad = ProcessingParameters(
+        num_colors=3,
+        simplification=0.8,
+        use_bezier_smooth=True,
+        use_shared_borders=True,
+        use_ciede2000=False,
+    )
+    res_quad = proc.process_array(img, p_quad)
+    rep = analyze(res_quad, img.shape, 3)
+
+    assert " Q " in res_quad.svg_content
+    assert rep.fill_coverage >= 0.98
+    assert rep.render_coverage >= 0.99
+
+    # Compare against linear SVG of Chaikin-2 smoothed polygons (previous default)
+    from shapely.geometry import Polygon as ShapelyPolygon
+
+    from pbn_node.backend.svg_generation.svg_generator import SVGGenerator
+
+    chaikin2_regions = {
+        rid: ShapelyPolygon(
+            Vectorizer.chaikin_smooth_linestring(np.asarray(poly.exterior.coords), closed=True, iterations=1)
+        )
+        for rid, poly in res_quad.cleaned_regions.items()
+    }
+    chaikin2_svg = SVGGenerator().generate_svg(
+        chaikin2_regions,
+        res_quad.label_data,
+        res_quad.color_palette,
+        region_colors=res_quad.region_colors,
+        shared_borders=res_quad.shared_borders,
+        use_shared_borders=True,
+        use_quadratic_curves=False,
+    )
+    assert len(res_quad.svg_content) < len(chaikin2_svg) * 0.80

@@ -35,6 +35,8 @@ class SVGGenerator:
         coverages: list[float] | None = None,
         print_width_cm: float = 0.0,
         colored_outline_opacity: float = 0.0,
+        use_quadratic_curves: bool = False,
+        pinned_vertices: set[tuple[float, float]] | None = None,
     ) -> str:
         """
         Generate complete SVG content.
@@ -108,7 +110,10 @@ class SVGGenerator:
             for region_id in region_ids:
                 if region_id in regions:
                     polygon = regions[region_id]
-                    path_data = self._polygon_to_path(polygon)
+                    if use_quadratic_curves:
+                        path_data = self._polygon_to_quadratic_path(polygon, pinned_vertices)
+                    else:
+                        path_data = self._polygon_to_path(polygon)
                     svg_parts.append(f'    <path d="{path_data}" />\n')
 
             svg_parts.append("  </g>\n")
@@ -135,7 +140,10 @@ class SVGGenerator:
 
                     if canonical_coords not in drawn_borders:
                         drawn_borders.add(canonical_coords)
-                        path_data = self._linestring_to_path(border)
+                        if use_quadratic_curves:
+                            path_data = self._linestring_to_quadratic_path(border)
+                        else:
+                            path_data = self._linestring_to_path(border)
                         if path_data:
                             svg_parts.append(f'    <path d="{path_data}" />\n')
 
@@ -169,7 +177,10 @@ class SVGGenerator:
                         canonical = coords if coords <= rev else rev
                         if canonical not in drawn_colored:
                             drawn_colored.add(canonical)
-                            path_data = self._linestring_to_path(border)
+                            if use_quadratic_curves:
+                                path_data = self._linestring_to_quadratic_path(border)
+                            else:
+                                path_data = self._linestring_to_path(border)
                             if path_data:
                                 svg_parts.append(f'    <path d="{path_data}" />\n')
                 svg_parts.append("  </g>\n")
@@ -179,7 +190,10 @@ class SVGGenerator:
                     f'  <g fill="none" stroke="#000000" stroke-opacity="{half_op:.2f}" stroke-width="0.8">\n'
                 )
                 for polygon in regions.values():
-                    path_data = self._polygon_to_path(polygon)
+                    if use_quadratic_curves:
+                        path_data = self._polygon_to_quadratic_path(polygon, pinned_vertices)
+                    else:
+                        path_data = self._polygon_to_path(polygon)
                     if path_data:
                         svg_parts.append(f'    <path d="{path_data}" />\n')
                 svg_parts.append("  </g>\n")
@@ -417,3 +431,114 @@ class SVGGenerator:
             path_parts.append(f" L {x:.{prec}f},{y:.{prec}f}")
 
         return "".join(path_parts)
+
+    def _open_chain_quadratic_commands(self, pts: list[tuple[float, float]], include_move: bool = True) -> str:
+        """Emit exact Chaikin-limit quadratic B-spline SVG commands for an open polyline."""
+        prec = self.coordinate_precision
+        m = len(pts)
+        if m < 2:
+            return ""
+        parts: list[str] = []
+        if include_move:
+            parts.append(f"M {pts[0][0]:.{prec}f},{pts[0][1]:.{prec}f}")
+        if m == 2:
+            parts.append(f" L {pts[1][0]:.{prec}f},{pts[1][1]:.{prec}f}")
+            return "".join(parts)
+
+        mx0 = 0.5 * (pts[0][0] + pts[1][0])
+        my0 = 0.5 * (pts[0][1] + pts[1][1])
+        parts.append(f" L {mx0:.{prec}f},{my0:.{prec}f}")
+        for i in range(1, m - 1):
+            cx, cy = pts[i]
+            mx = 0.5 * (pts[i][0] + pts[i + 1][0])
+            my = 0.5 * (pts[i][1] + pts[i + 1][1])
+            parts.append(f" Q {cx:.{prec}f},{cy:.{prec}f} {mx:.{prec}f},{my:.{prec}f}")
+        parts.append(f" L {pts[-1][0]:.{prec}f},{pts[-1][1]:.{prec}f}")
+        return "".join(parts)
+
+    def _closed_loop_quadratic_commands(self, pts: list[tuple[float, float]]) -> str:
+        """Emit exact closed quadratic B-spline SVG commands for a closed vertex loop."""
+        prec = self.coordinate_precision
+        n = len(pts)
+        if n < 3:
+            return ""
+        sx = 0.5 * (pts[-1][0] + pts[0][0])
+        sy = 0.5 * (pts[-1][1] + pts[0][1])
+        parts = [f"M {sx:.{prec}f},{sy:.{prec}f}"]
+        for i in range(n):
+            cx, cy = pts[i]
+            nxt = pts[(i + 1) % n]
+            mx = 0.5 * (cx + nxt[0])
+            my = 0.5 * (cy + nxt[1])
+            parts.append(f" Q {cx:.{prec}f},{cy:.{prec}f} {mx:.{prec}f},{my:.{prec}f}")
+        parts.append(" Z")
+        return "".join(parts)
+
+    def _linestring_to_quadratic_path(self, line) -> str:
+        """Convert Shapely LineString to an exact quadratic B-spline SVG path."""
+        raw = [(float(c[0]), float(c[1])) for c in line.coords]
+        if len(raw) < 3:
+            return self._linestring_to_path(line)
+        is_closed = (
+            len(raw) >= 4
+            and math.isclose(raw[0][0], raw[-1][0], abs_tol=1e-6)
+            and math.isclose(raw[0][1], raw[-1][1], abs_tol=1e-6)
+        )
+        if is_closed:
+            return self._closed_loop_quadratic_commands(raw[:-1])
+        return self._open_chain_quadratic_commands(raw, include_move=True)
+
+    def _ring_to_quadratic_path(
+        self,
+        ring_coords,
+        pinned_vertices: set[tuple[float, float]] | None,
+    ) -> str:
+        """Convert a closed polygon ring into a junction-pinned quadratic B-spline SVG subpath."""
+        raw = [(float(c[0]), float(c[1])) for c in ring_coords]
+        if (
+            len(raw) > 1
+            and math.isclose(raw[0][0], raw[-1][0], abs_tol=1e-6)
+            and math.isclose(raw[0][1], raw[-1][1], abs_tol=1e-6)
+        ):
+            pts = raw[:-1]
+        else:
+            pts = raw
+        n = len(pts)
+        if n < 3:
+            return ""
+
+        pinned = pinned_vertices or set()
+        pinned_idx = [i for i, p in enumerate(pts) if (round(p[0], 3), round(p[1], 3)) in pinned]
+        if not pinned_idx:
+            return self._closed_loop_quadratic_commands(pts)
+
+        prec = self.coordinate_precision
+        p0 = pinned_idx[0]
+        rot = pts[p0:] + pts[:p0]
+        rot_pinned = [0] + [idx - p0 for idx in pinned_idx[1:]] + [n]
+        parts = [f"M {rot[0][0]:.{prec}f},{rot[0][1]:.{prec}f}"]
+        for a, b in zip(rot_pinned[:-1], rot_pinned[1:], strict=True):
+            sub = [rot[k % n] for k in range(a, b + 1)]
+            parts.append(self._open_chain_quadratic_commands(sub, include_move=False))
+        parts.append(" Z")
+        return "".join(parts)
+
+    def _polygon_to_quadratic_path(
+        self,
+        polygon: Polygon,
+        pinned_vertices: set[tuple[float, float]] | None = None,
+    ) -> str:
+        """Convert Shapely Polygon to junction-pinned quadratic B-spline SVG path data."""
+        if polygon.is_empty:
+            return ""
+        ext_coords = list(polygon.exterior.coords)
+        if not ext_coords:
+            return ""
+        subpaths = [self._ring_to_quadratic_path(ext_coords, pinned_vertices)]
+        for interior in polygon.interiors:
+            hole_coords = list(interior.coords)
+            if hole_coords:
+                hole_path = self._ring_to_quadratic_path(hole_coords, pinned_vertices)
+                if hole_path:
+                    subpaths.append(hole_path)
+        return " ".join(s for s in subpaths if s)

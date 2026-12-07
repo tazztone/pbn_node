@@ -182,7 +182,7 @@ result and never reaches backward. All cross-stage contracts live in
 | `ProcessingParameters` | Node | All scalar processing configuration, including perception. |
 | `ColorPalette` | Stage 3 | LAB colors, hex strings, and palette size. |
 | `RegionData` | Stage 4 | `{region_id: Polygon}`, color-index map, shared-border `LineString`s, adjacency graph, and raster label matrix. |
-| `LabelData` | Stage 6 | Label positions, font sizes, and skipped regions. |
+| `LabelData` | Stage 6 | Interior label positions, extra labels, leader/callout labels, font sizes, and skipped regions. |
 | `SVGResult` | Stage 6 | SVG, palette, timings, regions, labels, quantized raster, region colors, and shared borders. |
 
 `PerceptionInputs.__post_init__` and `ProcessingParameters.__post_init__`
@@ -196,9 +196,11 @@ frame in an execution. `process_array()` reports progress through
 
 ### Stage 1 — Preprocessing
 
-A bilateral filter (`d=15`, color/space σ `100`) flattens texture while keeping
-structural edges. Optional CLAHE is available through `use_clahe` on
-`ProcessingParameters` but is not a node widget.
+A rank-order median pre-filter (`k=5`, skipped when an explicit `lineart` prior is
+active so thin edges remain crisp) followed by a bilateral filter (`d=15`,
+color/space σ `100`) flattens repeating textures while keeping structural edges.
+Optional CLAHE is available through `use_clahe` on `ProcessingParameters` but is
+not a node widget.
 
 When depth or `detail_mask` is present, far/low-detail background pixels receive
 a second stronger bilateral pass before silhouette and focal sharpening. Around
@@ -244,10 +246,12 @@ instead.
    independently, then the full image is reassigned to the merged centers.
 5. **Assignment and merge.** Pixels are assigned through a unique-LAB lookup
    table using CIEDE2000 (or squared LAB distance when disabled). Close palette
-   pairs are merged iteratively while the minimum pair is below
-   `ciede2000_merge_thresh`. When `custom_palette` is supplied, K-means is
-   bypassed and pixels snap directly to the physical paint set via CIEDE2000
-   (optionally capped to `num_colors` by weighted usage).
+   pairs are merged iteratively using pixel-count-weighted centroids while the
+   minimum pair is below `ciede2000_merge_thresh` (gently scaled by
+   `sqrt(16 / k)` for `k > 16` so larger palettes keep distinct accents). When
+   `custom_palette` is supplied, K-means is bypassed and pixels snap directly to
+   the physical paint set via CIEDE2000 (optionally capped to `num_colors` by
+   weighted usage).
 
 Stage 3 returns a `ColorPalette`, a quantized BGR image, and a 1-based color-id
 matrix cached on the quantizer for Stage 4.
@@ -290,9 +294,10 @@ When both `use_bezier_smooth` and `use_shared_borders` are enabled (default for
 `balanced`, `portrait`, `flat_art`, and `landscape`), `smooth_shared_partition`
 deduplicates and simplifies each internal shared border chain once with
 barrier-adaptive tolerance (`simplification × (1.35 − 0.85 × edge_score)`),
-applies junction-pinned Chaikin corner-cutting so shared endpoints never drift,
-and reconstructs each region polygon (including holes) via
-`shapely.ops.polygonize`.
+applies junction-pinned Chaikin corner-cutting (`iterations=1`) to reconstruct
+smoothed Shapely/raster polygons via `shapely.ops.polygonize`, and caches the
+pre-Chaikin control partition + pinned junction/frame vertices so Stage 6 can emit
+exact junction-pinned quadratic B-spline (`Q`) SVG paths.
 
 Otherwise, contours are simplified with Visvalingam-Whyatt in `O(N log N)` time
 using a resolution-independent area tolerance
@@ -311,17 +316,22 @@ renumbered to consecutive ids starting at 1.
 - **Labels.** `polylabel` finds the pole of inaccessibility (with a 100 ms
   timeout and centroid fallback); `centroid` is the faster alternative. Regions
   under 120 px² use the tiny-font fallback, and regions under 80 px² are
-  skipped. Label positions avoid a dilated structural-edge exclusion mask,
-  image-edge margins, and already-placed labels; colliding labels are nudged
-  along the polygon's local distance-transform ridge before skipping. When
-  `numbers_density > 0`, genuinely large/winding regions also receive
-  well-spaced secondary labels stored in `LabelData.extra_labels`.
+  skipped by interior placement. Label positions avoid a dilated structural-edge
+  exclusion mask, image-edge margins, and glyph-proportionate AABB label
+  bounding boxes; colliding labels are nudged along the polygon's local
+  distance-transform ridge and retried at `tiny_font_size` before skipping. A
+  second pass places shortened **leader/callout labels** (`LabelData.leader_labels`)
+  for surviving small regions (`>= 16 × area_scale` px²) into adjacent host
+  regions. When `numbers_density > 0`, genuinely large/winding regions also
+  receive well-spaced secondary labels stored in `LabelData.extra_labels`.
 - **SVG.** The viewBox is the tight region bounds plus 2 px padding. Paths are
-  grouped by color and use `fill-rule="evenodd"` so holes are preserved.
-  Colored mode draws fill and stroke in the same color so anti-aliasing cannot
-  show gaps, and chooses black/white label text by luminance. Print mode uses
-  white fills and configurable `print_line_color` (default `#888888`) /
-  `print_stroke_width` (default `0.8`) boundaries and numbers; when shared borders are enabled it also
+  grouped by color and use `fill-rule="evenodd"` so holes are preserved; when
+  `use_bezier_smooth` + `use_shared_borders` are active, fills and shared borders
+  emit exact junction-pinned quadratic B-spline (`Q`) commands. Colored mode draws
+  fill and stroke in the same color so anti-aliasing cannot show gaps, and
+  chooses black/white label text by luminance. Print mode uses white fills and
+  configurable `print_line_color` (default `#888888`) / `print_stroke_width`
+  (default `0.8`) boundaries and numbers; when shared borders are enabled it also
   emits deduplicated shared borders and an outer frame. A palette comment with
   area coverage percentages is embedded, coordinates use one decimal place, and
   labels print `color_index + 1` so every island of one paint pot shares a

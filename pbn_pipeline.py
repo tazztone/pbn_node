@@ -36,6 +36,7 @@ class ImageProcessor:
         self.vectorizer = Vectorizer()
         self.svg_generator = SVGGenerator()
         self.last_barrier_map: np.ndarray | None = None
+        self._last_svg_partition: tuple[dict, dict, set[tuple[float, float]]] | None = None
 
     @staticmethod
     def _report_progress(api, value: int, max_value: int) -> None:
@@ -61,6 +62,7 @@ class ImageProcessor:
         """
         start_time = time.perf_counter()
         self.last_barrier_map = None
+        self._last_svg_partition = None
         # Local copy of params to avoid mutating original
         p = dataclasses.replace(params)
 
@@ -329,6 +331,7 @@ class ImageProcessor:
         logger.info("Stage 5/6: Vectorizing regions")
         self._report_progress(api, 5, 6)
         self.vectorizer.use_bezier_smooth = p.use_bezier_smooth
+        self._last_svg_partition = None
         updated_region_colors = dict(region_data.region_colors)
 
         # Topology-preserving junction-pinned shared-border partition (with optional Chaikin smoothing)
@@ -341,7 +344,23 @@ class ImageProcessor:
                 detail_strength=detail_strength,
                 smooth=p.use_bezier_smooth,
             )
-            return self._renumber_regions(cleaned_regions, updated_region_colors, simplified_borders)
+            renumbered = self._renumber_regions(cleaned_regions, updated_region_colors, simplified_borders)
+            if p.use_bezier_smooth and self.vectorizer.last_svg_partition is not None:
+                ctrl_regions, ctrl_borders, pinned_verts = self.vectorizer.last_svg_partition
+                sorted_ids = sorted(cleaned_regions)
+                svg_regions = {
+                    new_id: ctrl_regions[old_id]
+                    for new_id, old_id in enumerate(sorted_ids, 1)
+                    if old_id in ctrl_regions
+                }
+                svg_borders = {
+                    new_id: ctrl_borders[old_id]
+                    for new_id, old_id in enumerate(sorted_ids, 1)
+                    if old_id in ctrl_borders
+                }
+                if len(svg_regions) == len(renumbered[0]):
+                    self._last_svg_partition = (svg_regions, svg_borders, pinned_verts)
+            return renumbered
 
         vectorized_regions = self.vectorizer.vectorize(region_data, p.simplification, barrier_map=barrier_map)
 
@@ -396,13 +415,21 @@ class ImageProcessor:
         )
         label_data = label_placer.place_labels(cleaned_regions, width=w, height=h)
 
+        svg_regions = cleaned_regions
+        svg_borders = renumbered_borders
+        use_quad = False
+        pinned_verts: set[tuple[float, float]] | None = None
+        if p.use_bezier_smooth and self._last_svg_partition is not None:
+            svg_regions, svg_borders, pinned_verts = self._last_svg_partition
+            use_quad = True
+
         coverages = compute_color_coverage(cleaned_regions, renumbered_colors, palette.color_count)
         svg_content = self.svg_generator.generate_svg(
-            cleaned_regions,
+            svg_regions,
             label_data,
             palette,
             region_colors=renumbered_colors,
-            shared_borders=renumbered_borders,
+            shared_borders=svg_borders,
             use_shared_borders=p.use_shared_borders,
             print_mode=(p.output_mode in ("outline", "print_svg")),
             stroke_color=p.print_line_color,
@@ -410,6 +437,8 @@ class ImageProcessor:
             coverages=coverages,
             print_width_cm=p.print_width_cm,
             colored_outline_opacity=p.colored_outline_opacity,
+            use_quadratic_curves=use_quad,
+            pinned_vertices=pinned_verts,
         )
 
         processing_time = time.perf_counter() - start_time

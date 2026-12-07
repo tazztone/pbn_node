@@ -30,6 +30,9 @@ class Vectorizer:
         """
         self.speckle_threshold = 0.0005  # 0.05% of total area
         self.use_bezier_smooth = use_bezier_smooth
+        self.last_svg_partition: (
+            tuple[dict[int, Polygon], dict[int, list[LineString]], set[tuple[float, float]]] | None
+        ) = None
 
     def find_contours(self, region_mask: np.ndarray) -> list[np.ndarray]:
         """
@@ -298,80 +301,21 @@ class Vectorizer:
             pts = out
         return pts
 
-    def smooth_shared_partition(
-        self,
-        region_data: RegionData,
-        simplification: float,
-        barrier_map: np.ndarray | None = None,
-        detail_mask: np.ndarray | None = None,
-        detail_strength: float = 0.0,
-        smooth: bool = True,
-    ) -> tuple[dict[int, Polygon], dict[int, list[LineString]]]:
-        """
-        Smooth every unique internal shared border chain once (pinning junction endpoints),
-        then reconstruct each region's Polygon (including holes) from its exact smoothed chains.
-        Guarantees zero inter-region gaps while producing organic painterly curves.
-        """
-        fallback_regions = self.vectorize(region_data, simplification, barrier_map=barrier_map)
-        bh, bw = barrier_map.shape[:2] if barrier_map is not None else (0, 0)
-        dh, dw = detail_mask.shape[:2] if detail_mask is not None else (0, 0)
-
-        # 1. Deduplicate & smooth every unique internal shared border once
-        smoothed_cache: dict[tuple, LineString] = {}
-        smoothed_borders: dict[int, list[LineString]] = {}
-
-        for rid, borders in region_data.shared_borders.items():
-            rid_lines: list[LineString] = []
-            for line in borders:
-                coords_t = tuple(line.coords)
-                rev_t = tuple(reversed(coords_t))
-                canonical = coords_t if coords_t <= rev_t else rev_t
-
-                cached = smoothed_cache.get(canonical)
-                if cached is None:
-                    pts = np.asarray(coords_t, dtype=np.float64)
-                    tol = simplification
-                    if barrier_map is not None and bh > 0 and bw > 0:
-                        xs = np.clip(np.rint(pts[:, 0]).astype(np.intp), 0, bw - 1)
-                        ys = np.clip(np.rint(pts[:, 1]).astype(np.intp), 0, bh - 1)
-                        score = float(np.mean(barrier_map[ys, xs]))
-                        tol = simplification * (1.35 - 0.85 * float(np.clip(score, 0.0, 1.0)))
-
-                    simp_line = line.simplify(tol, preserve_topology=True)
-                    s_pts = np.asarray(
-                        simp_line.coords if (not simp_line.is_empty and len(simp_line.coords) >= 2) else coords_t,
-                        dtype=np.float64,
-                    )
-                    is_closed = len(s_pts) >= 4 and bool(np.allclose(s_pts[0], s_pts[-1]))
-
-                    # Preserve crispness on tiny high-detail features
-                    iters = 2
-                    if detail_mask is not None and detail_strength > 0.0 and dh > 0 and dw > 0 and len(s_pts) <= 5:
-                        dxs = np.clip(np.rint(s_pts[:, 0]).astype(np.intp), 0, dw - 1)
-                        dys = np.clip(np.rint(s_pts[:, 1]).astype(np.intp), 0, dh - 1)
-                        if float(np.mean(detail_mask[dys, dxs])) * detail_strength > 0.7:
-                            iters = 1
-
-                    if smooth and ((is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3)):
-                        smooth_pts = self.chaikin_smooth_linestring(s_pts, closed=is_closed, iterations=iters)
-                        cached = LineString(smooth_pts)
-                    else:
-                        cached = LineString(s_pts)
-                    smoothed_cache[canonical] = cached
-
-                rid_lines.append(cached)
-            smoothed_borders[rid] = rid_lines
-
-        # 2. Reconstruct each region's polygon from its smoothed internal + straight frame chains
-        seg_mat = region_data.segmented_matrix
+    @staticmethod
+    def _reconstruct_partition(
+        borders_by_rid: dict[int, list[LineString]],
+        frame_chains_by_rid: dict[int, list[LineString]],
+        orig_regions: dict[int, Polygon],
+        seg_mat: np.ndarray | None,
+        fallback_regions: dict[int, Polygon],
+    ) -> dict[int, Polygon]:
+        """Reconstruct each region's Polygon from its internal and frame border chains."""
         sh, sw = seg_mat.shape[:2] if seg_mat is not None else (0, 0)
         reconstructed: dict[int, Polygon] = {}
 
-        for rid, orig_poly in region_data.regions.items():
-            chains: list[LineString] = list(smoothed_borders.get(rid, []))
-            for f_line in region_data.frame_borders.get(rid, []):
-                f_simp = f_line.simplify(0.1, preserve_topology=True)
-                chains.append(f_simp if (not f_simp.is_empty and len(f_simp.coords) >= 2) else f_line)
+        for rid, orig_poly in orig_regions.items():
+            chains: list[LineString] = list(borders_by_rid.get(rid, []))
+            chains.extend(frame_chains_by_rid.get(rid, []))
 
             poly_ok: Polygon | None = None
             if chains:
@@ -407,5 +351,101 @@ class Vectorizer:
                 reconstructed[rid] = poly_ok
             else:
                 reconstructed[rid] = fallback_regions.get(rid, orig_poly)
+
+        return reconstructed
+
+    def smooth_shared_partition(
+        self,
+        region_data: RegionData,
+        simplification: float,
+        barrier_map: np.ndarray | None = None,
+        detail_mask: np.ndarray | None = None,
+        detail_strength: float = 0.0,
+        smooth: bool = True,
+    ) -> tuple[dict[int, Polygon], dict[int, list[LineString]]]:
+        """
+        Smooth every unique internal shared border chain once (pinning junction endpoints),
+        then reconstruct each region's Polygon (including holes) from its exact smoothed chains.
+        Guarantees zero inter-region gaps while producing organic painterly curves.
+        """
+        self.last_svg_partition = None
+        fallback_regions = self.vectorize(region_data, simplification, barrier_map=barrier_map)
+        bh, bw = barrier_map.shape[:2] if barrier_map is not None else (0, 0)
+
+        # 1. Deduplicate & smooth every unique internal shared border once
+        smoothed_cache: dict[tuple, LineString] = {}
+        control_cache: dict[tuple, LineString] = {}
+        smoothed_borders: dict[int, list[LineString]] = {}
+        control_borders: dict[int, list[LineString]] = {}
+        pinned_vertices: set[tuple[float, float]] = set()
+
+        for rid, borders in region_data.shared_borders.items():
+            rid_lines: list[LineString] = []
+            ctrl_lines: list[LineString] = []
+            for line in borders:
+                coords_t = tuple(line.coords)
+                rev_t = tuple(reversed(coords_t))
+                canonical = coords_t if coords_t <= rev_t else rev_t
+
+                cached = smoothed_cache.get(canonical)
+                ctrl_cached = control_cache.get(canonical)
+                if cached is None or ctrl_cached is None:
+                    pts = np.asarray(coords_t, dtype=np.float64)
+                    tol = simplification
+                    if barrier_map is not None and bh > 0 and bw > 0:
+                        xs = np.clip(np.rint(pts[:, 0]).astype(np.intp), 0, bw - 1)
+                        ys = np.clip(np.rint(pts[:, 1]).astype(np.intp), 0, bh - 1)
+                        score = float(np.mean(barrier_map[ys, xs]))
+                        tol = simplification * (1.35 - 0.85 * float(np.clip(score, 0.0, 1.0)))
+
+                    simp_line = line.simplify(tol, preserve_topology=True)
+                    s_pts = np.asarray(
+                        simp_line.coords if (not simp_line.is_empty and len(simp_line.coords) >= 2) else coords_t,
+                        dtype=np.float64,
+                    )
+                    is_closed = len(s_pts) >= 4 and bool(np.allclose(s_pts[0], s_pts[-1]))
+                    ctrl_cached = LineString(s_pts)
+
+                    if smooth and not is_closed:
+                        pinned_vertices.add((round(float(s_pts[0, 0]), 3), round(float(s_pts[0, 1]), 3)))
+                        pinned_vertices.add((round(float(s_pts[-1, 0]), 3), round(float(s_pts[-1, 1]), 3)))
+
+                    if smooth and ((is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3)):
+                        smooth_pts = self.chaikin_smooth_linestring(s_pts, closed=is_closed, iterations=1)
+                        cached = LineString(smooth_pts)
+                    else:
+                        cached = ctrl_cached
+                    smoothed_cache[canonical] = cached
+                    control_cache[canonical] = ctrl_cached
+
+                rid_lines.append(cached)
+                ctrl_lines.append(ctrl_cached)
+            smoothed_borders[rid] = rid_lines
+            control_borders[rid] = ctrl_lines
+
+        # 2. Simplify frame borders once and record their pinned vertices
+        frame_chains: dict[int, list[LineString]] = {}
+        for rid, f_list in region_data.frame_borders.items():
+            f_out: list[LineString] = []
+            for f_line in f_list:
+                f_simp = f_line.simplify(0.1, preserve_topology=True)
+                chosen = f_simp if (not f_simp.is_empty and len(f_simp.coords) >= 2) else f_line
+                f_out.append(chosen)
+                if smooth:
+                    for fx, fy in chosen.coords:
+                        pinned_vertices.add((round(float(fx), 3), round(float(fy), 3)))
+            if f_out:
+                frame_chains[rid] = f_out
+
+        # 3. Reconstruct smoothed Shapely/raster regions and pre-Chaikin SVG control partition
+        seg_mat = region_data.segmented_matrix
+        reconstructed = self._reconstruct_partition(
+            smoothed_borders, frame_chains, region_data.regions, seg_mat, fallback_regions
+        )
+        if smooth:
+            control_regions = self._reconstruct_partition(
+                control_borders, frame_chains, region_data.regions, seg_mat, fallback_regions
+            )
+            self.last_svg_partition = (control_regions, control_borders, pinned_vertices)
 
         return reconstructed, smoothed_borders

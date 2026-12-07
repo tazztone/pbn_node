@@ -263,3 +263,30 @@ class TestSVGGenerator:
         assert "<circle " in svg_colored
         assert 'paint-order="stroke"' in svg_colored
         assert ">2</text>" in svg_colored
+
+    def test_generate_svg_quadratic_curves_emit_q_and_pin_junctions(self, svg_generator, mock_colors):
+        # Two regions sharing a 3-point open border with pinned endpoints (10, 0) and (10, 20)
+        p1 = Polygon([(0, 0), (10, 0), (12, 10), (10, 20), (0, 20)])
+        p2 = Polygon([(10, 0), (20, 0), (20, 20), (10, 20), (12, 10)])
+        shared = LineString([(10, 0), (12, 10), (10, 20)])
+        closed_island = Polygon([(2, 2), (6, 2), (6, 6), (2, 6)])
+        closed_line = LineString([(2, 2), (6, 2), (6, 6), (2, 6), (2, 2)])
+        pinned = {(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (20.0, 20.0), (10.0, 20.0), (0.0, 20.0)}
+        labels = LabelData(
+            positions={1: Point(5, 10), 2: Point(15, 10)},
+            font_sizes={1: 8, 2: 8},
+            skipped_regions=set(),
+        )
+        svg = svg_generator.generate_svg(
+            regions={1: p1, 2: p2, 3: closed_island},
+            labels=labels,
+            colors=mock_colors,
+            region_colors={1: 0, 2: 1, 3: 2},
+            shared_borders={1: [shared], 2: [shared], 3: [closed_line]},
+            use_shared_borders=True,
+            print_mode=True,
+            use_quadratic_curves=True,
+            pinned_vertices=pinned,
+        )
+        assert " Q " in svg
+        assert "M 10.0,0.0 L 11.0,5.0 Q 12.0,10.0 11.0,15.0 L 10.0,20.0" in svg
