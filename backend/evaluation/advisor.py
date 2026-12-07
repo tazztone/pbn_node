@@ -248,7 +248,7 @@ def evaluate_metrics(
                 DiagnosticIssue(
                     severity="warn",
                     code="PHOTO_UNDER_SMOOTHED",
-                    title="Detailed photo processed without smoothing",
+                    title="High-detail image processed without smoothing",
                     detail=(
                         f"Input flatness is {metrics.input_flatness:.2f} (<0.40), "
                         "which fragments without bilateral + majority smoothing."

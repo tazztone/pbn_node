@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 import pytest
 
@@ -101,3 +102,32 @@ def test_shadow_lift_separates_dark_tones_without_washing_out_blacks():
     assert not np.array_equal(navy_bgr, olive_bgr)
     assert navy_bgr[0] > navy_bgr[1] and int(np.mean(navy_bgr)) < 60
     assert olive_bgr[1] > olive_bgr[0] and int(np.mean(olive_bgr)) < 60
+
+
+@pytest.mark.unit
+def test_weighted_pair_merge_preserves_dominant_color_and_high_k_scaling():
+    # Dominant blue block (90%) + tiny slightly-shifted blue (10%), plus 14+ distinct colors at k=24
+    # First test weighted centroid merge directly with k=2 where 2 close clusters merge
+    img = np.zeros((100, 100, 3), dtype=np.uint8)
+    img[:, :90] = [200, 60, 40]  # 90% BGR
+    img[:, 90:] = [185, 72, 52]  # 10% close neighbor (dE ~5-7)
+
+    quantizer = ColorQuantizer(use_palette_merge=True, ciede2000_merge_thresh=12.0, use_ciede2000=True)
+    quantized, palette = quantizer.quantize(img, num_colors=2)
+    assert palette.color_count <= 2
+    # Merged dominant color should stay much closer to the 90% block than a 50/50 average
+    dom_bgr = quantized[50, 20].astype(float)
+    assert np.linalg.norm(dom_bgr - np.array([200.0, 60.0, 40.0])) < 5.0
+
+    # High-k scaling: 24 distinct colors ~9 dE apart should not collapse below k at merge_thresh=10.0
+    rng = np.random.default_rng(123)
+    grid = np.zeros((120, 120, 3), dtype=np.uint8)
+    hues = np.linspace(0, 170, 24, dtype=np.uint8)
+    for idx, h_val in enumerate(hues):
+        r, c = divmod(idx, 6)
+        hsv_patch = np.full((30, 20, 3), [int(h_val), 200, 180 if idx % 2 == 0 else 235], dtype=np.uint8)
+        grid[r * 30 : (r + 1) * 30, c * 20 : (c + 1) * 20] = cv2.cvtColor(hsv_patch, cv2.COLOR_HSV2BGR)
+    assert rng is not None
+    q_hi = ColorQuantizer(use_palette_merge=True, ciede2000_merge_thresh=10.0, use_ciede2000=True)
+    _, pal_hi = q_hi.quantize(grid, num_colors=24)
+    assert pal_hi.color_count >= 20

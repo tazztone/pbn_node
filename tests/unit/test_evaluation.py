@@ -240,3 +240,40 @@ def test_calibration_on_example_fixtures(strictness):
     rep_boat = evaluate_frame(res_boat, p_bal, strictness=strictness, source_thumb_bgr=cv2.resize(boat, (512, 512)))
     assert rep_boat.passed, f"boat balanced failed on {strictness}: {rep_boat.summary_text}"
     assert rep_boat.score >= 80
+
+
+def test_rasterize_colored_regions_matches_inter_area_downscale():
+    from pbn_node.backend.evaluation.metrics import _compute_color_fidelity
+
+    # High-frequency diagonal split at 1024x1024 -> downscaled to 256x256 source thumb
+    regions = {
+        1: Polygon([(0, 0), (1024, 0), (0, 1024)]),
+        2: Polygon([(1024, 0), (1024, 1024), (0, 1024)]),
+    }
+    palette = ColorPalette(
+        colors=np.array([[30, 128, 128], [230, 128, 128]], dtype=np.float32),
+        hex_colors=["#141414", "#ebebeb"],
+        color_count=2,
+    )
+    res = _make_svg_result(regions, region_colors={1: 0, 2: 1}, working_size=(1024, 1024))
+    res = SVGResult(
+        svg_content=res.svg_content,
+        color_palette=palette,
+        processing_time=0.1,
+        region_count=2,
+        label_count=2,
+        cleaned_regions=regions,
+        label_data=res.label_data,
+        quantized=np.zeros((1024, 1024, 3), dtype=np.uint8),
+        region_colors={1: 0, 2: 1},
+        shared_borders={},
+        working_size=(1024, 1024),
+    )
+
+    full = np.full((1024, 1024, 3), 235, dtype=np.uint8)
+    cv2.fillPoly(full, [np.array([[0, 0], [1024, 0], [0, 1024]], dtype=np.int32)], (20, 20, 20))
+    thumb = cv2.resize(full, (256, 256), interpolation=cv2.INTER_AREA)
+
+    mean_de, p95_de, _, _ = _compute_color_fidelity(res, thumb)
+    assert mean_de < 0.5
+    assert p95_de < 0.5

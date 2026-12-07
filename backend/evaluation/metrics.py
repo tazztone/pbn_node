@@ -120,17 +120,23 @@ def _rasterize_fill_mask(regions: dict[int, Polygon], width: int, height: int) -
 
 
 def _rasterize_colored_regions(result: SVGResult, width: int, height: int) -> np.ndarray:
-    """Fast rasterization of final regions at (width, height) for color-fidelity comparison."""
+    """Supersampled antialiased rasterization of final regions at (width, height) for color-fidelity comparison."""
     work_w, work_h = _resolve_working_size(result, (height, width))
-    sx = width / float(max(work_w, 1))
-    sy = height / float(max(work_h, 1))
-    canvas = np.zeros((height, width, 3), dtype=np.uint8)
     palette = result.color_palette
     num_colors = len(palette.hex_colors)
     if num_colors == 0 or not result.cleaned_regions:
         if result.quantized is not None and result.quantized.size > 0:
             return cv2.resize(result.quantized, (width, height), interpolation=cv2.INTER_AREA)
-        return canvas
+        return np.zeros((height, width, 3), dtype=np.uint8)
+
+    if max(work_w, work_h) <= max(width, height) * 2:
+        rw, rh = work_w, work_h
+    else:
+        rw, rh = width * 2, height * 2
+
+    sx = rw / float(max(work_w, 1))
+    sy = rh / float(max(work_h, 1))
+    canvas = np.zeros((rh, rw, 3), dtype=np.uint8)
 
     sorted_regions = sorted(result.cleaned_regions.items(), key=lambda item: item[1].area, reverse=True)
     for rid, poly in sorted_regions:
@@ -143,6 +149,10 @@ def _rasterize_colored_regions(result: SVGResult, width: int, height: int) -> np
         ext[:, 1] *= sy
         pts = np.rint(ext).astype(np.int32)
         cv2.fillPoly(canvas, [pts], bgr)
+        cv2.polylines(canvas, [pts], True, bgr, 1)
+
+    if (rw, rh) != (width, height):
+        return cv2.resize(canvas, (width, height), interpolation=cv2.INTER_AREA)
     return canvas
 
 

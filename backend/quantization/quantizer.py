@@ -517,10 +517,12 @@ class ColorQuantizer:
             detail_strength=detail_strength,
         )
 
-        # Perceptual palette merge: merge pairs closer than ciede2000_merge_thresh
+        # Perceptual palette merge: merge pairs closer than scaled ciede2000_merge_thresh
         merged = False
         if self.use_palette_merge and len(centers_lab) > self.min_k:
-            current_thresh = self.ciede2000_merge_thresh
+            current_thresh = self.ciede2000_merge_thresh * min(1.0, (16.0 / float(k)) ** 0.5)
+            n_init_c = len(centers_lab)
+            counts_c = np.bincount(labels, minlength=n_init_c).astype(np.float64)
             cluster_imp: np.ndarray | None = None
             if detail_mask is not None and detail_strength > 0.0:
                 h_in, w_in = input_image.shape[:2]
@@ -528,8 +530,6 @@ class ColorQuantizer:
                 if dm.shape[:2] != (h_in, w_in):
                     dm = cv2.resize(dm, (w_in, h_in), interpolation=cv2.INTER_LINEAR)
                 dm_flat = np.clip(dm.reshape(-1), 0.0, 1.0)
-                n_init_c = len(centers_lab)
-                counts_c = np.bincount(labels, minlength=n_init_c).astype(np.float32)
                 imp_sums = np.bincount(labels, weights=dm_flat, minlength=n_init_c).astype(np.float32)
                 cluster_imp = np.where(counts_c > 0, imp_sums / np.maximum(counts_c, 1.0), 0.0)
 
@@ -553,10 +553,16 @@ class ColorQuantizer:
                 if best_dist > current_thresh or not np.isfinite(best_dist):
                     break
 
-                new_center = np.mean(centers_lab[[i, j]], axis=0)
+                w_i, w_j = float(counts_c[i]), float(counts_c[j])
+                w_tot = w_i + w_j
+                if w_tot > 0.0:
+                    new_center = ((centers_lab[i] * w_i + centers_lab[j] * w_j) / w_tot).astype(np.float32)
+                else:
+                    new_center = np.mean(centers_lab[[i, j]], axis=0)
                 mask = np.ones(n, dtype=bool)
                 mask[[i, j]] = False
                 centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
+                counts_c = np.append(counts_c[mask], w_tot)
                 if cluster_imp is not None:
                     new_imp = max(float(cluster_imp[i]), float(cluster_imp[j]))
                     cluster_imp = np.append(cluster_imp[mask], new_imp)
@@ -570,10 +576,16 @@ class ColorQuantizer:
                 dists[np.tril_indices(n)] = np.inf
                 min_idx = int(np.argmin(dists))
                 i, j = divmod(min_idx, n)
-                new_center = np.mean(centers_lab[[i, j]], axis=0)
+                w_i, w_j = float(counts_c[i]), float(counts_c[j])
+                w_tot = w_i + w_j
+                if w_tot > 0.0:
+                    new_center = ((centers_lab[i] * w_i + centers_lab[j] * w_j) / w_tot).astype(np.float32)
+                else:
+                    new_center = np.mean(centers_lab[[i, j]], axis=0)
                 mask = np.ones(n, dtype=bool)
                 mask[[i, j]] = False
                 centers_lab = np.vstack([centers_lab[mask], new_center[np.newaxis, :]])
+                counts_c = np.append(counts_c[mask], w_tot)
                 merged = True
 
         h, w = input_image.shape[:2]

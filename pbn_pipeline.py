@@ -152,6 +152,9 @@ class ImageProcessor:
         depth_strength = p.perception.depth_strength if p.perception is not None else 0.0
         detail_mask = p.perception.detail_mask if p.perception is not None else None
         detail_strength = p.perception.detail_strength if p.perception is not None else 0.0
+        preserve_edges = (
+            p.perception is not None and p.perception.lineart is not None and p.perception.lineart_strength > 0.0
+        )
         return self.preprocessor.preprocess(
             image_bgr,
             use_clahe=p.use_clahe,
@@ -161,6 +164,7 @@ class ImageProcessor:
             detail_strength=detail_strength,
             auto_preprocess=p.auto_preprocess,
             use_bilateral=p.use_bilateral,
+            preserve_edges=preserve_edges,
         )
 
     def _stage_2_perception(self, p: ProcessingParameters, image_shape: tuple[int, int], api=None):

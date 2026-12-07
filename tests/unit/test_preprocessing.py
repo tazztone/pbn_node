@@ -77,3 +77,20 @@ def test_preprocess_use_bilateral_false_bypasses_blur():
     out = prep.preprocess(img, use_bilateral=False)
     assert np.array_equal(out, img)
     assert out is not img
+
+
+@pytest.mark.unit
+def test_bilateral_filter_suppresses_polka_dot_speckles_keeps_step_edge():
+    prep = Preprocessor()
+    img = np.zeros((64, 64, 3), dtype=np.uint8)
+    img[:, :32] = [210, 120, 40]
+    img[:, 32:] = [40, 180, 220]
+    # Isolated 2x2 polka-dot speckle inside left half
+    img[20:22, 14:16] = [250, 250, 250]
+
+    filtered = prep.bilateral_filter(img)
+    # 2x2 speckle is erased by rank-order median
+    assert np.allclose(filtered[20:22, 14:16], [210, 120, 40], atol=5)
+    # Sharp step edge stays intact away from boundary
+    assert np.allclose(filtered[32, 10], [210, 120, 40], atol=5)
+    assert np.allclose(filtered[32, 50], [40, 180, 220], atol=5)

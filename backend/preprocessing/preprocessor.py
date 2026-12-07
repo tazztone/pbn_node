@@ -17,7 +17,8 @@ class Preprocessor:
 
     def __init__(self):
         """Initialize preprocessor with default parameters."""
-        # Bilateral filter parameters - strengthened for PBN
+        # Median + Bilateral filter parameters - strengthened for PBN
+        self.median_ksize = 5
         self.bilateral_d = 15
         self.bilateral_sigma_color = 100
         self.bilateral_sigma_space = 100
@@ -26,18 +27,29 @@ class Preprocessor:
         self.clahe_clip_limit = 2.0
         self.clahe_tile_grid_size = (8, 8)
 
-    def bilateral_filter(self, image: np.ndarray) -> np.ndarray:
+    def bilateral_filter(self, image: np.ndarray, use_median: bool = True) -> np.ndarray:
         """
-        Apply edge-preserving bilateral filter.
+        Apply rank-order speckle removal followed by edge-preserving bilateral filter.
 
         Args:
             image: Input image (BGR or RGB format)
+            use_median: Whether to apply rank-order median pre-filtering
 
         Returns:
             Filtered image with preserved edges
         """
+        if use_median:
+            min_dim = min(image.shape[:2])
+            if min_dim >= self.median_ksize:
+                denoised = cv2.medianBlur(image, self.median_ksize)
+            elif min_dim >= 3:
+                denoised = cv2.medianBlur(image, 3)
+            else:
+                denoised = image
+        else:
+            denoised = image
         return cv2.bilateralFilter(
-            image,
+            denoised,
             d=self.bilateral_d,
             sigmaColor=self.bilateral_sigma_color,
             sigmaSpace=self.bilateral_sigma_space,
@@ -100,6 +112,7 @@ class Preprocessor:
         detail_strength: float = 0.0,
         auto_preprocess: bool = False,
         use_bilateral: bool = True,
+        preserve_edges: bool = False,
     ) -> np.ndarray:
         """
         Complete preprocessing pipeline.
@@ -130,9 +143,9 @@ class Preprocessor:
             elif flatness >= 0.50:
                 filtered = cv2.bilateralFilter(image, d=9, sigmaColor=55, sigmaSpace=55)
             else:
-                filtered = self.bilateral_filter(image)
+                filtered = self.bilateral_filter(image, use_median=not preserve_edges)
         else:
-            filtered = self.bilateral_filter(image)
+            filtered = self.bilateral_filter(image, use_median=not preserve_edges)
 
         h, w = image.shape[:2]
         d_resized: np.ndarray | None = None
