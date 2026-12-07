@@ -178,3 +178,21 @@ class SVGResult:
     region_colors: dict[int, int] = field(default_factory=dict)
     shared_borders: dict[int, list[LineString]] = field(default_factory=dict)
     working_size: tuple[int, int] | None = None
+
+
+@dataclass
+class PBNFrameData:
+    """Per-frame evaluation bundle emitted by PaintByNumberNode inside PBN_DATA."""
+
+    result: SVGResult
+    params: ProcessingParameters
+    source_thumb_bgr: np.ndarray | None = None
+    input_flatness: float | None = None
+    barrier_map: np.ndarray | None = None
+
+
+@dataclass
+class PBNBatchData:
+    """Batch container passed across the PBN_DATA ComfyUI socket."""
+
+    frames: list[PBNFrameData]

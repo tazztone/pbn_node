@@ -11,10 +11,13 @@ import numpy as np
 import torch
 from comfy_api.latest import ComfyAPISync, io
 
-from .backend.models import PerceptionInputs, ProcessingParameters
+from .backend.models import PBNBatchData, PBNFrameData, PerceptionInputs, ProcessingParameters
 from .backend.palette_chart import compute_color_coverage, render_palette_chart
+from .backend.preprocessing.preprocessor import Preprocessor
 from .pbn_pipeline import ImageProcessor
 from .pbn_renderer import PBNRenderer
+
+PBNData = io.Custom("PBN_DATA")
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -626,6 +629,11 @@ class PaintByNumberNode(io.ComfyNode):
                 display_name="Colored Preview",
                 tooltip="Clean colored rendering of final PBN regions without numbers, for visual quality inspection.",
             ),
+            PBNData.Output(
+                "PBN_DATA",
+                display_name="PBN Data",
+                tooltip="Structured PBN result bundle for Paint By Number Eval node.",
+            ),
         ]
 
     @classmethod
@@ -721,6 +729,7 @@ class PaintByNumberNode(io.ComfyNode):
         palette_charts = []
         colored_previews = []
         palette_payloads = []
+        frame_datas: list[PBNFrameData] = []
 
         api = ComfyAPISync()
         processor = ImageProcessor()
@@ -755,7 +764,7 @@ class PaintByNumberNode(io.ComfyNode):
             else:
                 detail_i = None
 
-            result_tensor, svg_content, color_count, chart_tensor, preview_tensor, palette_entries = (
+            result_tensor, svg_content, color_count, chart_tensor, preview_tensor, palette_entries, frame_data = (
                 cls._execute_single(
                     img_i,
                     lineart_i,
@@ -786,6 +795,7 @@ class PaintByNumberNode(io.ComfyNode):
             palette_charts.append(chart_tensor)
             colored_previews.append(preview_tensor)
             palette_payloads.append(palette_entries)
+            frame_datas.append(frame_data)
 
         # 5. Finalize outputs
         final_image = torch.stack(result_images, dim=0)
@@ -810,8 +820,17 @@ class PaintByNumberNode(io.ComfyNode):
         # Non-list outputs must match declared STRING / INT types in ComfyUI
         out_svg = svg_contents[0]
         out_colors = color_counts[0]
+        pbn_batch_data = PBNBatchData(frames=frame_datas)
 
-        return io.NodeOutput(final_image, out_svg, out_colors, final_palette_chart, final_colored_preview, ui=ui_output)
+        return io.NodeOutput(
+            final_image,
+            out_svg,
+            out_colors,
+            final_palette_chart,
+            final_colored_preview,
+            pbn_batch_data,
+            ui=ui_output,
+        )
 
     @classmethod
     def _execute_single(
@@ -865,6 +884,8 @@ class PaintByNumberNode(io.ComfyNode):
 
         # Convert to OpenCV BGR
         img_bgr = cls._torch_to_bgr(img_tensor)
+        if img_bgr is None:
+            raise ValueError("Input image tensor could not be decoded to BGR")
 
         # Process
         result = processor.process_array(img_bgr, proc_params_i, api=api)
@@ -936,6 +957,25 @@ class PaintByNumberNode(io.ComfyNode):
             for idx, hx in enumerate(result.color_palette.hex_colors)
         ]
 
+        max_dim = max(h, w)
+        if max_dim > 512:
+            scale = 512.0 / float(max_dim)
+            thumb_w = max(1, int(round(w * scale)))
+            thumb_h = max(1, int(round(h * scale)))
+            source_thumb_bgr = cv2.resize(img_bgr, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
+        else:
+            source_thumb_bgr = img_bgr.copy()
+        input_flatness = Preprocessor.estimate_flatness(source_thumb_bgr)
+        raw_barrier = getattr(processor, "last_barrier_map", None)
+        barrier_map = raw_barrier if isinstance(raw_barrier, np.ndarray) else None
+        frame_data = PBNFrameData(
+            result=result,
+            params=proc_params_i,
+            source_thumb_bgr=source_thumb_bgr,
+            input_flatness=input_flatness,
+            barrier_map=barrier_map,
+        )
+
         return (
             result_tensor,
             result.svg_content,
@@ -943,6 +983,7 @@ class PaintByNumberNode(io.ComfyNode):
             chart_tensor,
             preview_tensor,
             palette_entries,
+            frame_data,
         )
 
     @classmethod

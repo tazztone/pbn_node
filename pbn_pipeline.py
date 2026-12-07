@@ -35,6 +35,7 @@ class ImageProcessor:
         self.segmenter = RegionSegmenter()
         self.vectorizer = Vectorizer()
         self.svg_generator = SVGGenerator()
+        self.last_barrier_map: np.ndarray | None = None
 
     @staticmethod
     def _report_progress(api, value: int, max_value: int) -> None:
@@ -59,6 +60,7 @@ class ImageProcessor:
             SVGResult with generated SVG and metadata
         """
         start_time = time.perf_counter()
+        self.last_barrier_map = None
         # Local copy of params to avoid mutating original
         p = dataclasses.replace(params)
 
@@ -90,6 +92,7 @@ class ImageProcessor:
                 detail_mask,
                 detail_strength,
             ) = self._stage_2_perception(p, work_bgr.shape[:2], api)
+            self.last_barrier_map = barrier_map
 
             input_for_quantization = preprocessed
 

@@ -78,6 +78,7 @@ def install_comfyui_mocks():
         mock_io.Image = MockInputType
         mock_io.Mask = MockInputType
         mock_io.Audio = MockInputType
+        mock_io.Custom = lambda _type_name: MockInputType
         mock_io.Hidden = MockHidden
 
         # Build mock ui module

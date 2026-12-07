@@ -19,7 +19,8 @@ def test_pbn_node_execute(sample_image_tensor):
 
     # Verify outputs
     # io.NodeOutput is mocked as a tuple-like object in conftest
-    image_out, svg_out, count_out, chart_out, preview_out = result
+    image_out, svg_out, count_out, chart_out, preview_out, pbn_data_out = result
+    assert len(pbn_data_out.frames) == 1
 
     assert isinstance(image_out, torch.Tensor)
     assert image_out.shape == sample_image_tensor.shape

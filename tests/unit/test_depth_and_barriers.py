@@ -199,7 +199,7 @@ def test_depth_node_batch_broadcasting_and_invert(sample_image_tensor, tmp_path)
             num_colors=4,
             preset="fast",
         )
-    img_out, svg_out, color_count, chart_out, preview_out = out
+    img_out, svg_out, color_count, chart_out, preview_out, _ = out
     assert img_out.shape == batch_img.shape
     assert preview_out.shape == batch_img.shape
     assert isinstance(svg_out, str) and "<svg" in svg_out
@@ -297,7 +297,7 @@ def test_normals_end_to_end_node_execution(sample_image_tensor, tmp_path):
             num_colors=4,
             preset="balanced",
         )
-    img_out, svg_out, color_count, chart_out, preview_out = out
+    img_out, svg_out, color_count, chart_out, preview_out, _ = out
     assert img_out.shape == sample_image_tensor.shape
     assert preview_out.shape == sample_image_tensor.shape
     assert isinstance(svg_out, str) and "<svg" in svg_out

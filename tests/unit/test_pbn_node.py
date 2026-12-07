@@ -124,7 +124,8 @@ class TestPaintByNumberNode:
                 preset="fast",
             )
 
-        img_out, svg_out, count_out, chart_out, preview_out = out
+        img_out, svg_out, count_out, chart_out, preview_out, pbn_data_out = out
+        assert len(pbn_data_out.frames) == 2
         assert img_out.shape == (2, 128, 128, 3)
         assert preview_out.shape == (2, 128, 128, 3)
         assert isinstance(svg_out, str)
@@ -243,8 +244,8 @@ class TestPaintByNumberNode:
                     output_mode="outline",
                 )
 
-        img_colored, _, _, _, preview_colored = out_colored
-        img_outline, _, _, _, preview_outline = out_outline
+        img_colored, _, _, _, preview_colored, _ = out_colored
+        img_outline, _, _, _, preview_outline, _ = out_outline
 
         assert preview_colored.shape == sample_image_tensor.shape
         assert preview_colored.dtype == torch.float32
@@ -332,7 +333,7 @@ class TestPaintByNumberNode:
                 custom_palette="acrylic_12",
                 preset="fast",
             )
-        img_out, svg_out, count_out, chart_out, _ = out
+        img_out, svg_out, count_out, chart_out, _, _ = out
         assert img_out.shape == sample_image_tensor.shape
         assert 1 <= count_out <= 6
         assert chart_out.shape[2:] == (512, 3)
