@@ -34,8 +34,10 @@ non-obvious semantics:
   `max_regions` (RAG cap), `smoothing_kernel_size` (`1` = bypass), `contrast_merge_thresh`
   (protects small high-contrast details; `0` = off), shared borders, Bézier smoothing,
   `use_bilateral`/`auto_preprocess`, `max_processing_size` (default 1600, `0` = native).
-- **Print/labels**: `label_mode`, `numbers_density`, `print_line_color`, `print_stroke_width`,
-  `colored_outline_opacity`, `print_width_cm` (emits `mm` SVG size, pixel `viewBox`).
+- **Print/labels**: `label_mode`, `numbers_density`, `use_leader_lines` (default `true`,
+  groups nearby same-color callouts onto one shared number; skips tiny specks/hairlines),
+  `print_line_color`, `print_stroke_width`, `colored_outline_opacity`, `print_width_cm` (emits
+  `mm` SVG size, pixel `viewBox`).
 
 **Presets** (`fast`, `balanced`, `portrait`, `flat_art`, `landscape`, `custom`): non-custom
 presets overwrite preset-controlled widgets; `custom` leaves them untouched. Intent: `fast` =
@@ -60,10 +62,10 @@ Inputs: `pbn_data`, `strictness` (`lenient`/`balanced`/`print_ready`), `overlay_
 `REPORT` (PASS/WARN/FAIL, score breakdown, tweaks), `PASSED` (no `error` issues), `SCORE`
 (batch minimum). Engine in `backend/evaluation/`:
 
-- `metrics.py`: hole-aware fill/render coverage, micro-region and inscribed-diameter sliver
-  ratios, physical `mm` legibility (when `print_width_cm > 0`), palette duplicate/tiny-pot
-  checks, CIEDE2000 fidelity (overall, chromatic, dark), `source_detail_loss`,
-  `edge_violation_ratio`, `prior_warnings`, `input_flatness`.
+- `metrics.py`: hole-aware fill/render coverage, area-weighted `label_coverage`, micro-region
+  and inscribed-diameter sliver ratios, physical `mm` legibility (when `print_width_cm > 0`),
+  palette duplicate/tiny-pot checks, CIEDE2000 fidelity (overall, chromatic, dark),
+  `source_detail_loss`, `edge_violation_ratio`, `prior_warnings`, `input_flatness`.
 - `advisor.py`: 2-stage rule engine. Stage 0 flags ignored/invalid priors (e.g.
   `INVERT_LINEART_NEEDED`); Stage A checks input style vs preset (flat vs photo); Stage B
   merges prioritized parameter fixes with guards (`custom_palette`, auto `k`), safe escalation
@@ -156,9 +158,10 @@ failures wrap in `ValueError`.
 6. **Finalize.** Prune unused colors; sort palette (achromatics light->dark, then 15° hue
    buckets); remap indices so labels and chart rows agree. Labels: `polylabel` (100 ms timeout,
    centroid fallback) or `centroid`; avoid barriers/edges/collisions (ridge nudge -> tiny font
-   -> skip); `leader_labels` for small survivors; `extra_labels` in large regions when
-   `numbers_density > 0`. SVG: tight viewBox, color-grouped `evenodd` paths, palette
-   coverage comment, labels print `color_index + 1`.
+   -> skip); `leader_labels` for medium-small survivors (skips tiny specks/hairlines; nearby
+   same-color callouts group onto one shared hub number with deduplicated text); `extra_labels`
+   in large regions when `numbers_density > 0`. SVG: tight viewBox, color-grouped `evenodd`
+   paths, palette coverage comment, labels print `color_index + 1`.
 
 ## Rendering and ComfyUI integration
 
