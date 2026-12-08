@@ -141,6 +141,7 @@ class PBNEvalNode(io.ComfyNode):
                 source_thumb_bgr=frame.source_thumb_bgr,
                 input_flatness=frame.input_flatness,
                 barrier_map=frame.barrier_map,
+                prior_warnings=getattr(frame, "prior_warnings", None),
             )
             overlay_bgr = render_diagnostic_overlay(
                 frame.result,

@@ -859,6 +859,13 @@ class PaintByNumberNode(io.ComfyNode):
         """Processes a single image frame."""
         h, w, _ = img_tensor.shape
 
+        # Validate lineart prior (guards against bypassed preprocessors passing raw RGB image)
+        prior_warnings: list[str] = []
+        lineart_t, lineart_warn = cls._validate_lineart_tensor(img_tensor, lineart_t, invert_lineart)
+        if lineart_warn is not None:
+            logger.warning(lineart_warn)
+            prior_warnings.append(lineart_warn)
+
         # Decode per-frame perception inputs
         perception_i = cls._prepare_perception_inputs_for_frame(
             lineart_t,
@@ -974,6 +981,7 @@ class PaintByNumberNode(io.ComfyNode):
             source_thumb_bgr=source_thumb_bgr,
             input_flatness=input_flatness,
             barrier_map=barrier_map,
+            prior_warnings=prior_warnings,
         )
 
         return (
@@ -1048,6 +1056,45 @@ class PaintByNumberNode(io.ComfyNode):
             material_weight=material_weight,
             edge_influence=edge_influence,
         )
+
+    @staticmethod
+    def _validate_lineart_tensor(
+        img_tensor: torch.Tensor,
+        lineart_t: torch.Tensor | None,
+        invert: bool,
+    ) -> tuple[torch.Tensor | None, str | None]:
+        """Reject raw-image passthroughs or dense continuous-tone tensors wired to lineart."""
+        if lineart_t is None:
+            return None, None
+        la = lineart_t[0] if lineart_t.ndim == 4 else lineart_t
+        im = img_tensor[0] if img_tensor.ndim == 4 else img_tensor
+
+        if la.ndim >= 3 and im.ndim >= 3 and la.shape[:2] == im.shape[:2] and la.shape[2] >= 3 and im.shape[2] >= 3:
+            mae = float(torch.mean(torch.abs(la[..., :3].float() - im[..., :3].float())))
+            if mae < 0.03:
+                return None, "lineart matches input image (bypassed LineArtPreprocessor?); ignored"
+
+        arr = la.detach().cpu().numpy().astype(np.float32)
+        chroma_spread = 0.0
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            rgb = arr[..., :3]
+            chroma_spread = float(np.mean(np.max(rgb, axis=2) - np.min(rgb, axis=2)))
+            gray = np.mean(rgb, axis=2)
+        elif arr.ndim == 3:
+            gray = arr[..., 0]
+        else:
+            gray = arr
+
+        vmin, vmax = float(gray.min()), float(gray.max())
+        g = (gray - vmin) / (vmax - vmin) if (vmax - vmin) > 1e-6 else np.clip(gray, 0.0, 1.0)
+        if invert:
+            g = 1.0 - g
+        frac_hi = float(np.mean(g > 0.5))
+        midtone = float(np.mean((g > 0.15) & (g < 0.85)))
+        if (chroma_spread > 0.08 and frac_hi > 0.30) or (frac_hi > 0.42 and midtone > 0.45):
+            return None, "lineart looks like a continuous-tone image rather than a sparse edge map; ignored"
+
+        return lineart_t, None
 
     @staticmethod
     def _torch_to_bgr(t: torch.Tensor | None) -> np.ndarray | None:

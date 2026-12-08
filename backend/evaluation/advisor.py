@@ -223,6 +223,19 @@ def evaluate_metrics(
     issues: list[DiagnosticIssue] = []
     preset_override = False
 
+    # === Stage 0: Invalid / bypassed prior warnings (Priority 98) ===
+    if metrics.prior_warnings:
+        issues.append(
+            DiagnosticIssue(
+                severity="warn",
+                code="INVALID_LINEART_PRIOR",
+                title="Invalid/bypassed lineart prior ignored",
+                detail="; ".join(metrics.prior_warnings),
+                param_tweaks={},
+                priority=98,
+            )
+        )
+
     # === Stage A: Preset / Input-Style Alignment (Priority 100) ===
     if metrics.input_flatness is not None:
         if metrics.input_flatness >= 0.72 and (p.use_bilateral or p.smoothing_kernel_size > 3):
@@ -556,6 +569,7 @@ def evaluate_frame(
     source_thumb_bgr: np.ndarray | None = None,
     input_flatness: float | None = None,
     barrier_map: np.ndarray | None = None,
+    prior_warnings: list[str] | None = None,
 ) -> EvaluationReport:
     """Convenience helper: analyze SVGResult and evaluate metrics in one call."""
     metrics = analyze_result(
@@ -564,5 +578,6 @@ def evaluate_frame(
         source_thumb_bgr=source_thumb_bgr,
         input_flatness=input_flatness,
         barrier_map=barrier_map,
+        prior_warnings=prior_warnings,
     )
     return evaluate_metrics(metrics, params, strictness=strictness)

@@ -392,3 +392,54 @@ class TestPaintByNumberNode:
         assert entries[0]["hex"].startswith("#")
         assert "coverage" in entries[0]
         assert 'data-color-index="1"' in svg_out
+
+    def test_bypassed_lineart_guard_ignores_raw_image_and_allows_sparse_edges(self, sample_image_tensor, temp_dir):
+        import pathlib
+
+        import cv2
+        import torch
+
+        from pbn_node.pbn_eval_node import PBNEvalNode
+
+        # 1. Passing raw source image as lineart (simulating bypassed LineArtPreprocessor) is rejected
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=sample_image_tensor,
+                lineart=sample_image_tensor,
+                num_colors=4,
+                preset="fast",
+            )
+        frame_data = out[5].frames[0]
+        assert frame_data.barrier_map is None
+        assert frame_data.prior_warnings
+        assert "bypassed" in frame_data.prior_warnings[0].lower()
+
+        _, report, _, _ = PBNEvalNode.execute(pbn_data=out[5])
+        assert "Invalid/bypassed lineart prior ignored" in report
+
+        # 2. Sparse lineart tensors (both white-on-black and inverted black-on-white) are accepted
+        sparse_wb = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+        sparse_wb[:, 64, :, :] = 1.0
+        la_wb, warn_wb = PaintByNumberNode._validate_lineart_tensor(sample_image_tensor[0], sparse_wb, False)
+        assert la_wb is not None and warn_wb is None
+
+        sparse_bw = torch.ones((1, 128, 128, 3), dtype=torch.float32)
+        sparse_bw[:, 64, :, :] = 0.0
+        la_bw, warn_bw = PaintByNumberNode._validate_lineart_tensor(sample_image_tensor[0], sparse_bw, True)
+        assert la_bw is not None and warn_bw is None
+
+        # 3. Real example lineart fixtures (HED, Canny, Lineart) must all pass
+        example_dir = pathlib.Path(__file__).resolve().parents[2] / "example_inputs"
+        boat_p = example_dir / "boat.webp"
+        boat_t = (
+            torch.from_numpy(cv2.imread(str(boat_p))[..., ::-1].astype(np.float32) / 255.0)
+            if boat_p.exists()
+            else sample_image_tensor[0]
+        )
+        for fn in ("boat_HED.webp", "boat_cannyedge.webp", "boat_lineart.webp"):
+            p = example_dir / fn
+            if p.exists():
+                im = cv2.imread(str(p))
+                t = torch.from_numpy(im[..., ::-1].astype(np.float32) / 255.0).unsqueeze(0)
+                la_ok, warn_ok = PaintByNumberNode._validate_lineart_tensor(boat_t, t, False)
+                assert la_ok is not None and warn_ok is None, f"False rejection on {fn}: {warn_ok}"

@@ -195,6 +195,7 @@ class PBNFrameData:
     source_thumb_bgr: np.ndarray | None = None
     input_flatness: float | None = None
     barrier_map: np.ndarray | None = None
+    prior_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass

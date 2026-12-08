@@ -277,3 +277,16 @@ def test_rasterize_colored_regions_matches_inter_area_downscale():
     mean_de, p95_de, _, _ = _compute_color_fidelity(res, thumb)
     assert mean_de < 0.5
     assert p95_de < 0.5
+
+
+def test_invalid_lineart_prior_warning_emitted():
+    res = _make_svg_result({1: Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])}, region_colors={1: 0})
+    rep = evaluate_frame(
+        res,
+        ProcessingParameters(num_colors=2, preset="flat_art"),
+        prior_warnings=["lineart matches input image (bypassed LineArtPreprocessor?); ignored"],
+    )
+    codes = {i.code for i in rep.issues}
+    assert "INVALID_LINEART_PRIOR" in codes
+    assert "EDGE_VIOLATION" not in codes
+    assert "lineart_strength" not in rep.suggested_params

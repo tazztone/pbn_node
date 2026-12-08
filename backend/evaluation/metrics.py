@@ -71,6 +71,7 @@ class EvaluationMetrics:
     # === Diagnostic region sets (used by overlay renderer) ===
     micro_region_ids: set[int] = field(default_factory=set, repr=False)
     thin_region_ids: set[int] = field(default_factory=set, repr=False)
+    prior_warnings: list[str] = field(default_factory=list)
 
 
 def _resolve_working_size(result: SVGResult, image_shape: tuple[int, ...] | None) -> tuple[int, int]:
@@ -275,6 +276,7 @@ def analyze_result(
     input_flatness: float | None = None,
     barrier_map: np.ndarray | None = None,
     lineart: np.ndarray | None = None,
+    prior_warnings: list[str] | None = None,
 ) -> EvaluationMetrics:
     """
     Analyze a Paint-by-Number SVGResult and compute comprehensive quality metrics.
@@ -405,4 +407,5 @@ def analyze_result(
         input_flatness=flatness,
         micro_region_ids=micro_region_ids,
         thin_region_ids=thin_region_ids,
+        prior_warnings=list(prior_warnings) if prior_warnings else [],
     )
