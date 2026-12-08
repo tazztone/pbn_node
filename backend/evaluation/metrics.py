@@ -59,6 +59,7 @@ class EvaluationMetrics:
     p95_delta_e: float | None = None
     chromatic_p95_delta_e: float | None = None
     dark_p95_delta_e: float | None = None
+    source_detail_loss: float | None = None
 
     # === Print physical metrics (when print_width_cm > 0) ===
     print_tiny_area_count: int = 0
@@ -214,8 +215,8 @@ def _compute_palette_stats(result: SVGResult) -> tuple[float | None, int, int]:
 def _compute_color_fidelity(
     result: SVGResult,
     source_thumb_bgr: np.ndarray,
-) -> tuple[float, float, float | None, float | None]:
-    """Compute (mean_de, p95_de, chromatic_p95_de, dark_p95_de) vs source thumbnail."""
+) -> tuple[float, float, float | None, float | None, float | None]:
+    """Compute (mean_de, p95_de, chromatic_p95_de, dark_p95_de, source_detail_loss) vs source thumbnail."""
     th, tw = source_thumb_bgr.shape[:2]
     rendered = _rasterize_colored_regions(result, tw, th)
 
@@ -233,7 +234,18 @@ def _compute_color_fidelity(
     dark_mask = src_lab[..., 0] < 30.0
     dark_p95 = float(np.percentile(de[dark_mask], 95)) if int(np.sum(dark_mask)) >= 50 else None
 
-    return mean_de, p95_de, chrom_p95, dark_p95
+    gx_s = np.stack([cv2.Sobel(src_lab[:, :, c], cv2.CV_32F, 1, 0, ksize=3) for c in range(3)], axis=-1)
+    gy_s = np.stack([cv2.Sobel(src_lab[:, :, c], cv2.CV_32F, 0, 1, ksize=3) for c in range(3)], axis=-1)
+    grad_src = np.sqrt(np.sum(gx_s * gx_s + gy_s * gy_s, axis=-1))
+    det_mask = grad_src > max(18.0, float(np.percentile(grad_src, 88)))
+    source_detail_loss: float | None = None
+    if int(np.sum(det_mask)) >= 50:
+        gx_o = np.stack([cv2.Sobel(out_lab[:, :, c], cv2.CV_32F, 1, 0, ksize=3) for c in range(3)], axis=-1)
+        gy_o = np.stack([cv2.Sobel(out_lab[:, :, c], cv2.CV_32F, 0, 1, ksize=3) for c in range(3)], axis=-1)
+        grad_out = np.sqrt(np.sum(gx_o * gx_o + gy_o * gy_o, axis=-1))
+        source_detail_loss = float(np.mean((grad_out[det_mask] < 0.30 * grad_src[det_mask]) & (de[det_mask] > 12.0)))
+
+    return mean_de, p95_de, chrom_p95, dark_p95, source_detail_loss
 
 
 def _compute_edge_violation(
@@ -295,7 +307,7 @@ def analyze_result(
     colors_for_thresh = max(req_k if req_k is not None else result.color_palette.color_count, 2)
     legacy_area_thresh = total_pixels * (0.016 / colors_for_thresh)
 
-    micro_area_thresh = max(120.0, total_pixels / 8000.0)
+    micro_area_thresh = max(100.0, total_pixels / 10000.0)
     print_width_cm = params.print_width_cm if params is not None else 0.0
     mm_per_px = (print_width_cm * 10.0) / work_w if (print_width_cm > 0.0 and work_w > 0) else 0.0
 
@@ -362,8 +374,11 @@ def analyze_result(
     p95_de: float | None = None
     chrom_p95_de: float | None = None
     dark_p95_de: float | None = None
+    source_detail_loss: float | None = None
     if source_thumb_bgr is not None and source_thumb_bgr.size > 0:
-        mean_de, p95_de, chrom_p95_de, dark_p95_de = _compute_color_fidelity(result, source_thumb_bgr)
+        mean_de, p95_de, chrom_p95_de, dark_p95_de, source_detail_loss = _compute_color_fidelity(
+            result, source_thumb_bgr
+        )
 
     flatness = input_flatness
     if flatness is None and source_thumb_bgr is not None and source_thumb_bgr.size > 0:
@@ -401,6 +416,7 @@ def analyze_result(
         p95_delta_e=p95_de,
         chromatic_p95_delta_e=chrom_p95_de,
         dark_p95_delta_e=dark_p95_de,
+        source_detail_loss=source_detail_loss,
         print_tiny_area_count=print_tiny_area_count,
         median_font_mm=median_font_mm,
         edge_violation_ratio=edge_violation_ratio,

@@ -800,7 +800,7 @@ class RegionSegmenter:
                 if self.contrast_merge_thresh > 0.0 and _min_neighbor_delta_e(u) >= self.contrast_merge_thresh:
                     h_id = _primary_host(u)
                     rep_count = host_color_small_counts.get((h_id, int(comp_color[u])), 0) if h_id > 0 else 0
-                    if rep_count >= 6 and area_u < int(round(0.65 * eff_sz)):
+                    if rep_count >= 5 and area_u < eff_sz:
                         return True
                     return False
                 return True

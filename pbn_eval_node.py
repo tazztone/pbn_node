@@ -96,6 +96,7 @@ class PBNEvalNode(io.ComfyNode):
                 "thin_sliver_ratio": round(m.thin_sliver_ratio, 4),
                 "actual_color_count": m.actual_color_count,
                 "mean_delta_e": round(m.mean_delta_e, 2) if m.mean_delta_e is not None else None,
+                "source_detail_loss": round(m.source_detail_loss, 4) if m.source_detail_loss is not None else None,
             },
             "issues": [
                 {

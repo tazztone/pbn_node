@@ -59,6 +59,8 @@ def _add_header_bar(canvas: np.ndarray, report: EvaluationReport, mode: str) -> 
     )
     if m.mean_delta_e is not None:
         title += f" dE:{m.mean_delta_e:.1f}"
+    if m.source_detail_loss is not None:
+        title += f" DetLoss:{m.source_detail_loss:.0%}"
 
     cv2.rectangle(bar, (8, 8), (20, bar_h - 8), v_col, -1)
     font_scale = max(0.4, min(0.65, w / 1600.0))

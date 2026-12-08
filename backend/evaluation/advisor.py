@@ -32,6 +32,8 @@ STRICTNESS_THRESHOLDS: dict[str, dict[str, float]] = {
         "warn_chrom_p95": 24.0,
         "warn_dark_p95": 22.0,
         "warn_edge": 0.55,
+        "warn_detail_loss": 0.15,
+        "err_detail_loss": 0.25,
     },
     "balanced": {
         "err_fill": 0.96,
@@ -49,6 +51,8 @@ STRICTNESS_THRESHOLDS: dict[str, dict[str, float]] = {
         "warn_chrom_p95": 19.0,
         "warn_dark_p95": 18.0,
         "warn_edge": 0.45,
+        "warn_detail_loss": 0.10,
+        "err_detail_loss": 0.18,
     },
     "print_ready": {
         "err_fill": 0.98,
@@ -66,6 +70,8 @@ STRICTNESS_THRESHOLDS: dict[str, dict[str, float]] = {
         "warn_chrom_p95": 16.0,
         "warn_dark_p95": 15.0,
         "warn_edge": 0.35,
+        "warn_detail_loss": 0.08,
+        "err_detail_loss": 0.15,
     },
 }
 
@@ -121,6 +127,8 @@ def _compute_scores(metrics: EvaluationMetrics, strictness: str) -> tuple[int, d
         color_pen += min(6.0, metrics.near_duplicate_pairs * 2.5)
     if metrics.color_efficiency < 0.72 and metrics.requested_color_count is not None:
         color_pen += (0.72 - metrics.color_efficiency) * 12.0
+    if metrics.source_detail_loss is not None and metrics.source_detail_loss > 0.06:
+        color_pen += max(0.0, (metrics.source_detail_loss - 0.06) / 0.16) * 10.0
     color_score = max(0.0, min(25.0, 25.0 - color_pen))
 
     # Structure (max 15 when edge_violation_ratio is present, else redistributed)
@@ -185,6 +193,8 @@ def _format_summary(
             de_line += f" | Chromatic p95 {metrics.chromatic_p95_delta_e:.1f}"
         if metrics.dark_p95_delta_e is not None:
             de_line += f" | Dark p95 {metrics.dark_p95_delta_e:.1f}"
+        if metrics.source_detail_loss is not None:
+            de_line += f" | Detail Loss {metrics.source_detail_loss:.1%}"
         lines.append(de_line)
 
     if issues:
@@ -237,9 +247,14 @@ def evaluate_metrics(
         )
 
     # === Stage A: Preset / Input-Style Alignment (Priority 100) ===
+    oversized_thresh = max(220, int(work_pixels / 4000))
+    is_oversized_min = p.min_region_size is not None and p.min_region_size > oversized_thresh
     if metrics.input_flatness is not None:
         if metrics.input_flatness >= 0.62 and (p.use_bilateral or p.smoothing_kernel_size > 3):
             preset_override = True
+            tweaks_a: dict[str, Any] = {"preset": "flat_art"}
+            if is_oversized_min:
+                tweaks_a["min_region_size"] = 0
             issues.append(
                 DiagnosticIssue(
                     severity="warn",
@@ -249,7 +264,7 @@ def evaluate_metrics(
                         f"Input flatness is {metrics.input_flatness:.2f} (>=0.62), "
                         "but bilateral blur or majority smoothing is enabled."
                     ),
-                    param_tweaks={"preset": "flat_art"},
+                    param_tweaks=tweaks_a,
                     priority=100,
                 )
             )
@@ -257,6 +272,9 @@ def evaluate_metrics(
             p.preset == "flat_art" or (not p.use_bilateral and p.smoothing_kernel_size <= 3)
         ):
             preset_override = True
+            tweaks_b: dict[str, Any] = {"preset": "balanced"}
+            if is_oversized_min:
+                tweaks_b["min_region_size"] = 0
             issues.append(
                 DiagnosticIssue(
                     severity="warn",
@@ -266,7 +284,7 @@ def evaluate_metrics(
                         f"Input flatness is {metrics.input_flatness:.2f} (<0.35), "
                         "which fragments without bilateral + majority smoothing."
                     ),
-                    param_tweaks={"preset": "balanced"},
+                    param_tweaks=tweaks_b,
                     priority=100,
                 )
             )
@@ -309,14 +327,61 @@ def evaluate_metrics(
             )
         )
 
+    # 1b. High-contrast source detail loss & oversized manual min_region_size
+    photo_allowance = 0.03 if (metrics.input_flatness is not None and metrics.input_flatness < 0.50) else 0.0
+    eff_warn_detail = th["warn_detail_loss"] + photo_allowance
+    eff_err_detail = th["err_detail_loss"] + photo_allowance
+    detail_is_lost = metrics.source_detail_loss is not None and metrics.source_detail_loss > eff_warn_detail
+
+    if metrics.source_detail_loss is not None and metrics.source_detail_loss > eff_warn_detail:
+        sev_det: SeverityLevel = "error" if metrics.source_detail_loss > eff_err_detail else "warn"
+        tweaks_det: dict[str, Any] = {}
+        if p.contrast_merge_thresh < 20.0:
+            tweaks_det["contrast_merge_thresh"] = 24.0
+        if p.min_region_size is not None and p.min_region_size > max(180, int(work_pixels / 4000)):
+            tweaks_det["min_region_size"] = 0
+        if not preset_override and p.smoothing_kernel_size > 7:
+            tweaks_det["smoothing_kernel_size"] = max(5, p.smoothing_kernel_size - 2)
+        issues.append(
+            DiagnosticIssue(
+                severity=sev_det,
+                code="DETAIL_OVER_SMOOTHED",
+                title="High-contrast details lost to over-smoothing",
+                detail=(
+                    f"{metrics.source_detail_loss:.1%} of strong source edges/details lost "
+                    "(e.g. eyes, eyebrows, thin strokes)."
+                ),
+                param_tweaks=tweaks_det,
+                priority=78 if sev_det == "error" else 64,
+            )
+        )
+
+    if is_oversized_min and (
+        (metrics.source_detail_loss is not None and metrics.source_detail_loss > 0.05)
+        or (metrics.p95_delta_e is not None and metrics.p95_delta_e > 16.0)
+    ):
+        issues.append(
+            DiagnosticIssue(
+                severity="warn",
+                code="OVERSIZED_MIN_REGION",
+                title="Manual min_region_size is oversized for image",
+                detail=(
+                    f"min_region_size={p.min_region_size} exceeds recommended {oversized_thresh}px; "
+                    "reset to 0 (auto) to preserve small features."
+                ),
+                param_tweaks={"min_region_size": 0},
+                priority=66,
+            )
+        )
+
     # 2. Label coverage
     if metrics.label_coverage < th["err_label"] or metrics.label_coverage < th["warn_label"]:
         sev: SeverityLevel = "error" if metrics.label_coverage < th["err_label"] else "warn"
         tweaks = {}
         if p.label_mode == "centroid":
             tweaks["label_mode"] = "polylabel"
-        elif not preset_override:
-            target_min = max(120, int(work_pixels / 6000))
+        elif not preset_override and not detail_is_lost:
+            target_min = min(240, max(100, int(work_pixels / 7000)))
             if p.min_region_size is None or p.min_region_size < target_min:
                 tweaks["min_region_size"] = target_min
         issues.append(
@@ -337,14 +402,14 @@ def evaluate_metrics(
     if metrics.micro_region_ratio > th["warn_micro"]:
         sev = "error" if metrics.micro_region_ratio > th["err_micro"] else "warn"
         tweaks = {}
-        if not preset_override:
+        if not preset_override and not detail_is_lost:
             if not p.use_thin_cleanup and p.preset != "flat_art":
                 tweaks["use_thin_cleanup"] = True
-            target_min = max(100, int(work_pixels / 6500))
+            target_min = min(240, max(100, int(work_pixels / 7000)))
             if p.min_region_size is None or p.min_region_size < target_min:
                 tweaks["min_region_size"] = target_min
             if p.smoothing_kernel_size < 11 and p.use_bilateral:
-                tweaks["smoothing_kernel_size"] = min(15, p.smoothing_kernel_size + 2)
+                tweaks["smoothing_kernel_size"] = min(11, p.smoothing_kernel_size + 2)
         issues.append(
             DiagnosticIssue(
                 severity=sev,
@@ -359,11 +424,12 @@ def evaluate_metrics(
     if metrics.thin_sliver_ratio > th["warn_sliver"]:
         sev = "error" if metrics.thin_sliver_ratio > th["err_sliver"] else "warn"
         tweaks = {}
-        if not preset_override:
+        if not preset_override and not detail_is_lost:
             if not p.use_thin_cleanup and p.preset != "flat_art":
                 tweaks["use_thin_cleanup"] = True
-            if p.min_region_width < 8:
-                tweaks["min_region_width"] = min(10, p.min_region_width + 2)
+            max_w = 4 if p.preset in ("flat_art", "portrait") else 6
+            if p.min_region_width < max_w:
+                tweaks["min_region_width"] = min(max_w, p.min_region_width + 2)
         issues.append(
             DiagnosticIssue(
                 severity=sev,

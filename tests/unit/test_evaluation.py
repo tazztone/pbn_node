@@ -216,28 +216,40 @@ def test_calibration_on_example_fixtures(strictness):
     if not cake_path.exists() or not boat_path.exists():
         pytest.skip("Example fixtures not present")
 
+    from pbn_node.backend.preprocessing.preprocessor import Preprocessor
     from pbn_node.pbn_node import PRESETS
 
     proc = ImageProcessor()
 
-    # 1. cake-flat.png with balanced passes; flat_art (no smoothing) flags fragmentation
+    # 1. cake-flat.png with both balanced and flat_art passes cleanly with intact details
     cake = cv2.imread(str(cake_path))
-    p_bal = ProcessingParameters(num_colors=16, preset="balanced", **PRESETS["balanced"])
-    res_bal = proc.process_array(cake, p_bal)
-    rep_bal = evaluate_frame(res_bal, p_bal, strictness=strictness, source_thumb_bgr=cv2.resize(cake, (512, 512)))
-    assert rep_bal.passed, f"cake-flat balanced failed on {strictness}: {rep_bal.summary_text}"
-    assert rep_bal.score >= 65
+    cake_flatness = Preprocessor.estimate_flatness(cake)
+    cake_thumb = cv2.resize(cake, (512, 341), interpolation=cv2.INTER_AREA)
 
-    p_flat = ProcessingParameters(num_colors=16, preset="flat_art", **PRESETS["flat_art"])
+    p_bal = ProcessingParameters(num_colors=24, preset="balanced", **PRESETS["balanced"])
+    res_bal = proc.process_array(cake, p_bal)
+    rep_bal = evaluate_frame(
+        res_bal, p_bal, strictness=strictness, source_thumb_bgr=cake_thumb, input_flatness=cake_flatness
+    )
+    assert rep_bal.passed, f"cake-flat balanced failed on {strictness}: {rep_bal.summary_text}"
+    assert rep_bal.score >= 70
+
+    p_flat = ProcessingParameters(num_colors=24, preset="flat_art", **PRESETS["flat_art"])
     res_flat = proc.process_array(cake, p_flat)
-    rep_flat = evaluate_frame(res_flat, p_flat, strictness=strictness, source_thumb_bgr=cv2.resize(cake, (512, 512)))
-    assert not rep_flat.passed
-    assert "min_region_size" in rep_flat.suggested_params
+    rep_flat = evaluate_frame(
+        res_flat, p_flat, strictness=strictness, source_thumb_bgr=cake_thumb, input_flatness=cake_flatness
+    )
+    assert rep_flat.passed, f"cake-flat flat_art failed on {strictness}: {rep_flat.summary_text}"
+    assert rep_flat.suggested_params.get("preset") != "balanced"
 
     # 2. boat.webp with balanced passes cleanly
     boat = cv2.imread(str(boat_path))
+    boat_flatness = Preprocessor.estimate_flatness(boat)
+    boat_thumb = cv2.resize(boat, (512, 341), interpolation=cv2.INTER_AREA)
     res_boat = proc.process_array(boat, p_bal)
-    rep_boat = evaluate_frame(res_boat, p_bal, strictness=strictness, source_thumb_bgr=cv2.resize(boat, (512, 512)))
+    rep_boat = evaluate_frame(
+        res_boat, p_bal, strictness=strictness, source_thumb_bgr=boat_thumb, input_flatness=boat_flatness
+    )
     assert rep_boat.passed, f"boat balanced failed on {strictness}: {rep_boat.summary_text}"
     assert rep_boat.score >= 80
 
@@ -274,7 +286,7 @@ def test_rasterize_colored_regions_matches_inter_area_downscale():
     cv2.fillPoly(full, [np.array([[0, 0], [1024, 0], [0, 1024]], dtype=np.int32)], (20, 20, 20))
     thumb = cv2.resize(full, (256, 256), interpolation=cv2.INTER_AREA)
 
-    mean_de, p95_de, _, _ = _compute_color_fidelity(res, thumb)
+    mean_de, p95_de, _, _, _ = _compute_color_fidelity(res, thumb)
     assert mean_de < 0.5
     assert p95_de < 0.5
 
@@ -290,3 +302,78 @@ def test_invalid_lineart_prior_warning_emitted():
     assert "INVALID_LINEART_PRIOR" in codes
     assert "EDGE_VIOLATION" not in codes
     assert "lineart_strength" not in rep.suggested_params
+
+
+def test_detail_over_smoothed_oversized_min_region_and_escalation_caps():
+    m_det = EvaluationMetrics(
+        working_width=1536,
+        working_height=1024,
+        total_regions=400,
+        speck_count=5,
+        speck_ratio=0.01,
+        micro_region_count=5,
+        micro_region_ratio=0.01,
+        thin_sliver_count=2,
+        thin_sliver_ratio=0.005,
+        largest_region_ratio=0.25,
+        labeled_count=400,
+        unlabeled_count=0,
+        label_coverage=1.0,
+        fill_coverage=1.0,
+        render_coverage=1.0,
+        renderer_delta=0.0,
+        actual_color_count=24,
+        requested_color_count=24,
+        color_efficiency=1.0,
+        source_detail_loss=0.16,
+        input_flatness=0.68,
+    )
+    p_bad = ProcessingParameters(
+        num_colors=24,
+        preset="custom",
+        min_region_size=430,
+        contrast_merge_thresh=0.0,
+        smoothing_kernel_size=11,
+        use_bilateral=True,
+    )
+    rep = evaluate_metrics(m_det, p_bad, strictness="balanced")
+    codes = {i.code for i in rep.issues}
+    assert "DETAIL_OVER_SMOOTHED" in codes
+    assert "OVERSIZED_MIN_REGION" in codes
+    assert rep.suggested_params.get("min_region_size") == 0
+    assert rep.suggested_params.get("contrast_merge_thresh", 0.0) >= 20.0
+
+    # Escalation caps: min_region_width <= 6, smoothing_kernel_size <= 11
+    m_sliv = EvaluationMetrics(
+        working_width=1536,
+        working_height=1024,
+        total_regions=500,
+        speck_count=150,
+        speck_ratio=0.30,
+        micro_region_count=150,
+        micro_region_ratio=0.30,
+        thin_sliver_count=120,
+        thin_sliver_ratio=0.24,
+        largest_region_ratio=0.20,
+        labeled_count=400,
+        unlabeled_count=100,
+        label_coverage=0.80,
+        fill_coverage=1.0,
+        render_coverage=1.0,
+        renderer_delta=0.0,
+        actual_color_count=24,
+        requested_color_count=24,
+        color_efficiency=1.0,
+        input_flatness=0.45,
+    )
+    p_cap = ProcessingParameters(
+        num_colors=24,
+        preset="balanced",
+        min_region_width=5,
+        smoothing_kernel_size=11,
+        use_bilateral=True,
+    )
+    rep_cap = evaluate_metrics(m_sliv, p_cap, strictness="balanced")
+    assert rep_cap.suggested_params.get("min_region_width", 5) <= 6
+    assert rep_cap.suggested_params.get("smoothing_kernel_size", 11) <= 11
+    assert rep_cap.suggested_params.get("min_region_size", 0) <= 240
