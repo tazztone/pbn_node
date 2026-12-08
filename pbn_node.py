@@ -55,7 +55,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_saliency": False,
         "smoothing_kernel_size": 9,
         "use_bilateral": True,
-        "contrast_merge_thresh": 28.0,
+        "contrast_merge_thresh": 32.0,
         "shadow_lift": 0.25,
     },
     "portrait": {
@@ -72,7 +72,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_saliency": True,
         "smoothing_kernel_size": 7,
         "use_bilateral": True,
-        "contrast_merge_thresh": 25.0,
+        "contrast_merge_thresh": 30.0,
         "shadow_lift": 0.25,
     },
     "flat_art": {
@@ -89,7 +89,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_saliency": False,
         "smoothing_kernel_size": 1,
         "use_bilateral": False,
-        "contrast_merge_thresh": 22.0,
+        "contrast_merge_thresh": 36.0,
         "shadow_lift": 0.25,
     },
     "landscape": {
@@ -600,7 +600,7 @@ class PaintByNumberNode(io.ComfyNode):
                 tooltip=(
                     "(Advanced) CIELAB Delta-E gate protecting small high-contrast details "
                     "(e.g. eyes, eyebrows, hair highlights) from blind area/width merging "
-                    "(0 = off; 20-25 recommended for flat art/portraits)."
+                    "(0 = off; 25-36 recommended for flat art/portraits)."
                 ),
             ),
         ]

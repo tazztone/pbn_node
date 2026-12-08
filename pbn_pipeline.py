@@ -82,6 +82,7 @@ class ImageProcessor:
                 else:
                     p = dataclasses.replace(p, perception=dataclasses.replace(p.perception, detail_mask=sal))
 
+            work_flatness = Preprocessor.estimate_flatness(work_bgr) if p.use_auto_albedo else None
             preprocessed = self._stage_1_preprocessing(work_bgr, p, api)
             (
                 perception,
@@ -98,7 +99,9 @@ class ImageProcessor:
 
             input_for_quantization = preprocessed
 
-            quantized, palette, p = self._stage_3_quantization(input_for_quantization, p, perception, api)
+            quantized, palette, p = self._stage_3_quantization(
+                input_for_quantization, p, perception, api, work_flatness=work_flatness
+            )
 
             guide_map = cv2.cvtColor(preprocessed, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
             region_data = self._stage_4_segmentation(
@@ -247,7 +250,14 @@ class ImageProcessor:
             detail_strength,
         )
 
-    def _stage_3_quantization(self, input_for_quantization, p: ProcessingParameters, perception, api=None):
+    def _stage_3_quantization(
+        self,
+        input_for_quantization,
+        p: ProcessingParameters,
+        perception,
+        api=None,
+        work_flatness: float | None = None,
+    ):
         logger.info("Stage 3/6: Quantizing image colors")
         self._report_progress(api, 3, 6)
 
@@ -258,15 +268,18 @@ class ImageProcessor:
         self.quantizer.chroma_weight = p.chroma_weight
         self.quantizer.shadow_lift = p.shadow_lift
 
-        # Auto-albedo: estimate albedo via MSR if enabled
+        # Auto-albedo: estimate albedo via MSR if enabled (skip on flat art to prevent color shift)
         if p.use_auto_albedo:
-            logger.info("Estimating auto-albedo via MSR Retinex")
-            auto_albedo = multiscale_retinex(input_for_quantization)
-            if perception is None:
-                perception = PerceptionInputs(albedo=auto_albedo)
+            if work_flatness is not None and work_flatness >= 0.60:
+                logger.info(f"Skipping auto-albedo (MSR Retinex) on flat-art input (flatness={work_flatness:.2f})")
             else:
-                perception = dataclasses.replace(perception, albedo=auto_albedo)
-            p = dataclasses.replace(p, perception=perception)
+                logger.info("Estimating auto-albedo via MSR Retinex")
+                auto_albedo = multiscale_retinex(input_for_quantization)
+                if perception is None:
+                    perception = PerceptionInputs(albedo=auto_albedo)
+                else:
+                    perception = dataclasses.replace(perception, albedo=auto_albedo)
+                p = dataclasses.replace(p, perception=perception)
 
         if p.custom_palette.strip():
             centers_lab, hex_colors, names = parse_custom_palette(p.custom_palette)

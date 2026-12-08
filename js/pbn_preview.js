@@ -40,7 +40,7 @@ const PBN_PRESETS = {
     auto_saliency: false,
     smoothing_kernel_size: 9,
     use_bilateral: true,
-    contrast_merge_thresh: 28.0,
+    contrast_merge_thresh: 32.0,
     shadow_lift: 0.25,
   },
   portrait: {
@@ -57,7 +57,7 @@ const PBN_PRESETS = {
     auto_saliency: true,
     smoothing_kernel_size: 7,
     use_bilateral: true,
-    contrast_merge_thresh: 25.0,
+    contrast_merge_thresh: 30.0,
     shadow_lift: 0.25,
   },
   flat_art: {
@@ -74,7 +74,7 @@ const PBN_PRESETS = {
     auto_saliency: false,
     smoothing_kernel_size: 1,
     use_bilateral: false,
-    contrast_merge_thresh: 22.0,
+    contrast_merge_thresh: 36.0,
     shadow_lift: 0.25,
   },
   landscape: {

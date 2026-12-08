@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import cv2
 import numpy as np
 import pytest
@@ -79,3 +81,29 @@ def test_multiscale_retinex_basic():
 
     # Ensure it's not empty/all zeros
     assert np.any(result > 0)
+
+
+@pytest.mark.unit
+def test_auto_albedo_skipped_on_flat_art_but_runs_on_textured():
+    from pbn_node.backend.models import ProcessingParameters
+    from pbn_node.pbn_pipeline import ImageProcessor
+
+    proc = ImageProcessor()
+    params = ProcessingParameters(num_colors=3, use_auto_albedo=True, use_bilateral=True, smoothing_kernel_size=1)
+
+    # Crisp 2-block flat synthetic image (flatness >= 0.60) -> skips MSR Retinex
+    flat_img = np.zeros((128, 128, 3), dtype=np.uint8)
+    flat_img[:, :64] = (200, 120, 40)
+    flat_img[:, 64:] = (40, 180, 220)
+
+    with patch("pbn_node.pbn_pipeline.multiscale_retinex", wraps=multiscale_retinex) as mock_msr:
+        proc.process_array(flat_img, params)
+        assert mock_msr.call_count == 0
+
+    # Textured noisy synthetic image (flatness < 0.60) -> runs MSR Retinex
+    rng = np.random.default_rng(7)
+    noisy_img = rng.integers(30, 225, size=(128, 128, 3), dtype=np.uint8)
+
+    with patch("pbn_node.pbn_pipeline.multiscale_retinex", wraps=multiscale_retinex) as mock_msr:
+        proc.process_array(noisy_img, params)
+        assert mock_msr.call_count == 1
