@@ -101,9 +101,9 @@ update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
 | Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Bilateral / Auto-prep | Auto-saliency | Smooth kernel | Contrast gate ΔE | Shadow lift |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `fast` | off | 10.0 | off / 5 | off | centroid | off | off | on / off | off | 9 | 0.0 | 0.25 |
-| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on / on | off | 9 | 28.0 | 0.25 |
-| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on / on | on | 7 | 25.0 | 0.25 |
-| `flat_art` | on | 5.0 | off / 3 | on | polylabel | on | off | off / off | off | 1 | 22.0 | 0.25 |
+| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on / on | off | 9 | 32.0 | 0.25 |
+| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on / on | on | 7 | 30.0 | 0.25 |
+| `flat_art` | on | 5.0 | off / 3 | on | polylabel | on | off | off / off | off | 1 | 36.0 | 0.25 |
 | `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on / on | off | 11 | 0.0 | 0.25 |
 | `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
 
@@ -143,16 +143,30 @@ evaluates `PBN_DATA` locally via `backend/evaluation/` without external APIs or 
   source CIEDE2000 fidelity (overall, chromatic `C* > 35`, and dark `L* < 30`),
   high-contrast `source_detail_loss` (gradient attenuation + ΔE on strong source edges),
   `edge_violation_ratio`, `prior_warnings`, and `input_flatness` (4×4 tile-median interior 5×5 LAB std).
-- **`advisor.py`** applies a 2-stage conflict-resolved rule engine: Stage 0 surfaces `INVALID_LINEART_PRIOR`
-  when a bypassed/raw-image `lineart` input is rejected; Stage A checks input-style vs preset alignment
+- **`advisor.py`** applies a 2-stage conflict-resolved rule engine: Stage 0 surfaces
+  `INVERT_LINEART_NEEDED` (suggesting `invert_lineart`), `INVALID_LINEART_PRIOR`, or `INVALID_PRIOR`
+  when a bypassed/continuous-tone/wrong-polarity prior is ignored; Stage A checks input-style vs preset alignment
   (`flat_art >= 0.62` vs photo smoothing `< 0.35`); and Stage B merges targeted parameter fixes by
   priority with mode guards (`custom_palette` and auto `k`), `DETAIL_OVER_SMOOTHED` / `OVERSIZED_MIN_REGION`
-  checks, and safe escalation caps (`min_region_width <= 6`, `smoothing_kernel_size <= 11`, `min_region_size <= 240`).
+  checks, safe escalation caps (`min_region_width <= 6`, `smoothing_kernel_size <= 11`, `min_region_size <= 240`),
+  and a non-blocking `AI_PREPROCESS_TIP` (`info`) when noisy photos (`< 0.35`) trigger quality warnings.
   Scores decompose into Geometry (30), Paintability (30), Color (25), and Structure (15, redistributed when no barriers exist).
 - **`overlay.py`** renders the 4 diagnostic overlay modes with a metrics header bar.
 - **`js/pbn_preview.js`** renders an inline `PBNEvalNode` status card and a 1-click
   **Apply Suggested Settings** button that traverses `pbn_data` links (including `Reroute`s) to
   update the upstream `PaintByNumberNode` (`preset` applied first, then overrides).
+
+## Prompt helper (`PBNPromptNode`) & 2-stage AI workflow
+
+`PBNPromptNode` (`pbn_prompt_node.py`, registered under `image/process` as **Paint By Number Edit Prompt**)
+generates lineless flat-illustration prompts (`PROMPT` and `NEGATIVE_PROMPT`) for upstream AI image-editing
+models (Flux Kontext, Qwen-Image-Edit, API editors, or SDXL/Flux img2img) across 4 styles
+(`flat_gouache`, `portrait`, `landscape`, `bold_poster`), 3 detail levels (`beginner`, `standard`, `detailed`),
+and 2 dialects (`edit_instruction`, `diffusion_img2img`), with `no_outlines=True` preventing black ink lines,
+text, or numbers from corrupting quantization.
+
+Recommended workflow for complex photos:
+`Load Image -> PBNPromptNode -> AI Image Edit Node -> PaintByNumberNode (preset='flat_art', no lineart needed) -> PBNEvalNode`.
 
 ## Data flow
 
@@ -232,7 +246,8 @@ instead.
 
 1. **Input blending.** With lineart and `edge_influence > 0`, pixels are blended
    toward the albedo map (or a median-blurred image when no albedo exists). With
-   `use_auto_albedo`, multiscale Retinex computes a shadow-free albedo first.
+   `use_auto_albedo`, multiscale Retinex computes a shadow-free albedo first
+   (automatically skipped when pre-Stage-1 `input_flatness >= 0.60` so flat art keeps exact colors).
    When an albedo exists, it is also blended at `material_weight` for
    clustering.
 2. **k selection.** An explicit `num_colors` is clamped to at least 2. Auto mode
@@ -377,7 +392,8 @@ swatch, hex, RGB values (or paint name when `custom_palette` is used), and area 
   is reused. Palette charts are padded to the tallest chart before stacking.
   `SVG` and `COLOR_COUNT` outputs come from the first frame; the `pbn_svg` UI
   payload contains every frame.
-- Tensor decoding validates `lineart` against raw-image passthroughs or dense continuous-tone images
+- Tensor decoding validates `lineart` against raw-image passthroughs, wrong-polarity black-on-white maps, or dense continuous-tone images,
+  and validates `depth`/`normals` against raw-image passthroughs
   (logging a warning and recording `prior_warnings` on `PBNFrameData` when ignored), normalizes lineart and depth to `[0, 1]` (with optional
   inversion), clips normals to `[0, 1]` RGB, and packs segmentation as
   grayscale class ids or 24-bit RGB (`r×65536 + g×256 + b`).
@@ -386,7 +402,7 @@ swatch, hex, RGB values (or paint name when `custom_palette` is used), and area 
 - `js/pbn_preview.js` registers a DOM widget that renders the SVG inline with
   clickable palette swatches (highlighting `data-color-index` groups), a
   "Copy to `custom_palette`" button for quick manual palette editing, and
-  bidirectional preset widget sync.
+  bidirectional preset widget sync (resetting `min_region_size` to `0` on non-`custom` preset selection).
 
 ## Repository layout
 
@@ -395,6 +411,7 @@ pbn_node/
 ├── __init__.py                  # V3 extension entry point
 ├── pbn_node.py                  # Node schema, decoding, presets, batch loop
 ├── pbn_eval_node.py             # Paint By Number Eval node (V3)
+├── pbn_prompt_node.py           # Paint By Number Edit Prompt node (V3)
 ├── pbn_pipeline.py              # Six-stage orchestrator (ImageProcessor)
 ├── pbn_renderer.py              # Raster adapter over SVGResult
 ├── backend/

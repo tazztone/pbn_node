@@ -209,8 +209,8 @@ def test_topology_gaps_suggest_simplification_and_shared_borders():
     assert rep.suggested_params.get("use_shared_borders") is True
 
 
-@pytest.mark.parametrize("strictness", ["lenient", "balanced"])
-def test_calibration_on_example_fixtures(strictness):
+@pytest.fixture(scope="module")
+def example_calibration_runs():
     cake_path = EXAMPLE_DIR / "cake-flat.png"
     boat_path = EXAMPLE_DIR / "boat.webp"
     if not cake_path.exists() or not boat_path.exists():
@@ -221,32 +221,47 @@ def test_calibration_on_example_fixtures(strictness):
 
     proc = ImageProcessor()
 
-    # 1. cake-flat.png with both balanced and flat_art passes cleanly with intact details
     cake = cv2.imread(str(cake_path))
     cake_flatness = Preprocessor.estimate_flatness(cake)
     cake_thumb = cv2.resize(cake, (512, 341), interpolation=cv2.INTER_AREA)
 
     p_bal = ProcessingParameters(num_colors=24, preset="balanced", **PRESETS["balanced"])
     res_bal = proc.process_array(cake, p_bal)
+
+    p_flat = ProcessingParameters(num_colors=24, preset="flat_art", **PRESETS["flat_art"])
+    res_flat = proc.process_array(cake, p_flat)
+
+    boat = cv2.imread(str(boat_path))
+    boat_flatness = Preprocessor.estimate_flatness(boat)
+    boat_thumb = cv2.resize(boat, (512, 341), interpolation=cv2.INTER_AREA)
+    res_boat = proc.process_array(boat, p_bal)
+
+    return {
+        "cake_bal": (res_bal, p_bal, cake_thumb, cake_flatness),
+        "cake_flat": (res_flat, p_flat, cake_thumb, cake_flatness),
+        "boat_bal": (res_boat, p_bal, boat_thumb, boat_flatness),
+    }
+
+
+@pytest.mark.parametrize("strictness", ["lenient", "balanced"])
+def test_calibration_on_example_fixtures(strictness, example_calibration_runs):
+    res_bal, p_bal, cake_thumb, cake_flatness = example_calibration_runs["cake_bal"]
     rep_bal = evaluate_frame(
         res_bal, p_bal, strictness=strictness, source_thumb_bgr=cake_thumb, input_flatness=cake_flatness
     )
     assert rep_bal.passed, f"cake-flat balanced failed on {strictness}: {rep_bal.summary_text}"
     assert rep_bal.score >= 70
 
-    p_flat = ProcessingParameters(num_colors=24, preset="flat_art", **PRESETS["flat_art"])
-    res_flat = proc.process_array(cake, p_flat)
+    res_flat, p_flat, cake_thumb, cake_flatness = example_calibration_runs["cake_flat"]
     rep_flat = evaluate_frame(
         res_flat, p_flat, strictness=strictness, source_thumb_bgr=cake_thumb, input_flatness=cake_flatness
     )
     assert rep_flat.passed, f"cake-flat flat_art failed on {strictness}: {rep_flat.summary_text}"
+    assert rep_flat.metrics.micro_region_ratio < 0.16
+    assert rep_flat.score >= 88
     assert rep_flat.suggested_params.get("preset") != "balanced"
 
-    # 2. boat.webp with balanced passes cleanly
-    boat = cv2.imread(str(boat_path))
-    boat_flatness = Preprocessor.estimate_flatness(boat)
-    boat_thumb = cv2.resize(boat, (512, 341), interpolation=cv2.INTER_AREA)
-    res_boat = proc.process_array(boat, p_bal)
+    res_boat, p_bal, boat_thumb, boat_flatness = example_calibration_runs["boat_bal"]
     rep_boat = evaluate_frame(
         res_boat, p_bal, strictness=strictness, source_thumb_bgr=boat_thumb, input_flatness=boat_flatness
     )

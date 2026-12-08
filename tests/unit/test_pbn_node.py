@@ -263,6 +263,7 @@ class TestPaintByNumberNode:
 
     def test_presets_consistent_and_synced_with_js(self, sample_image_tensor, temp_dir):
         import dataclasses
+        import json
         import re
 
         from pbn_node.backend.models import ProcessingParameters
@@ -277,12 +278,17 @@ class TestPaintByNumberNode:
             assert ks == key_sets[0], "All presets must control the exact same key set"
             assert ks.issubset(param_fields)
 
-        # Verify js/pbn_preview.js PBN_PRESETS defines every Python preset name
+        # Parse PBN_PRESETS from js/pbn_preview.js and assert exact key+value parity with PRESETS
         js_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "js", "pbn_preview.js"))
         with open(js_path, encoding="utf-8") as f:
             js_src = f.read()
-        for pname in expected_presets:
-            assert re.search(rf"\b{pname}\s*:\s*\{{", js_src), f"Preset {pname} missing in js/pbn_preview.js"
+        m = re.search(r"const\s+PBN_PRESETS\s*=\s*(\{[\s\S]*?\n\});", js_src)
+        assert m is not None, "PBN_PRESETS block not found in js/pbn_preview.js"
+        json_like = re.sub(r"([\{,\s])([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', m.group(1))
+        json_like = re.sub(r",(\s*[\}\]])", r"\1", json_like)
+        js_presets = json.loads(json_like)
+        assert js_presets == PRESETS, "js/pbn_preview.js PBN_PRESETS drifted from Python PRESETS"
+        assert 'name === "min_region_size"' in js_src, "UI preset switch should reset min_region_size"
 
         # Smoke-test new presets execute cleanly
         with patch("folder_paths.get_temp_directory", return_value=temp_dir):
