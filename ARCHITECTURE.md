@@ -162,9 +162,15 @@ evaluates `PBN_DATA` locally via `backend/evaluation/` without external APIs or 
 generates lineless flat-illustration prompts (`PROMPT` and `NEGATIVE_PROMPT`) for upstream AI image-editing
 models (Flux Kontext, Qwen-Image-Edit, API editors, or SDXL/Flux img2img) across 6 styles
 (`flat_gouache`, `portrait`, `landscape`, `bold_poster`, `pet_animal`, `cel_shaded`), 3 detail levels
-(`beginner`, `standard`, `detailed`), 3 dialects, and a `background` control (`keep`, `simplify`,
-`solid_backdrop`), with `no_outlines=True` preventing black ink lines, text, or numbers from corrupting
-quantization.
+(`beginner`, `standard`, `detailed`), 3 dialects, a `color_palette` control, and a `background` control
+(`keep`, `simplify`, `solid_backdrop`), with `no_outlines=True` preventing black ink lines, text, or numbers from
+corrupting quantization.
+
+Color count is deliberately **not** prompted: image models cannot count palette bins, and Paint By Number's
+K-means already enforces `num_colors`. Instead the prompt clusters colors by language models understand:
+`color_palette` sets the hue/tint family (`natural_clustered`, `analogous`, `harmonious_muted`, `warm_earthy`,
+`cool_nordic`, `pastel_tints`, `vintage_screenprint`, `duotone`, `monochrome`), and `detail_level` sets tonal
+value steps per hue (2-3 / 3-4 / finer). Tighter hue/value clusters give K-means fewer, cleaner pots.
 
 | Dialect | Target | Shape |
 |---|---|---|
@@ -174,10 +180,11 @@ quantization.
 
 `build_prompt()` in `pbn_prompt_node.py` is the single source of truth. `subject_focus` is cleaned of trailing
 punctuation and placed right after the style clause. `background` is the last input so saved workflows keep
-their positional `widgets_values`.
+their positional `widgets_values` (`color_palette` replaced the former `num_colors` slot; old saved nodes need
+that widget re-set once).
 
 **Live preview.** `js/pbn_preview.js` adds a non-serialized DOM widget to the node: prompt text, collapsible
-negative prompt (auto-open for `diffusion_img2img`), color-count and rough token pills (amber above 75 tokens
+negative prompt (auto-open for `diffusion_img2img`), color-palette and rough token pills (amber above 75 tokens
 for `diffusion_img2img`), and Copy buttons with a non-HTTPS clipboard fallback. It POSTs widget values to
 `/pbn/preview_prompt` (registered in `PBNExtension.on_load`, payload sanitized by `parse_preview_payload`) and
 re-renders on widget edit (debounced), workflow load, and link changes. Linked inputs resolve only on run, so the

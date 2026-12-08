@@ -655,7 +655,7 @@ app.registerExtension({
         container.style.background = "var(--comfy-input-bg, rgba(0, 0, 0, 0.18))";
         container.style.fontSize = "11px";
         container.style.width = "100%";
-        container.style.minHeight = "150px";
+        container.style.minHeight = "110px";
         container.style.boxSizing = "border-box";
 
         const header = document.createElement("div");
@@ -757,7 +757,7 @@ app.registerExtension({
           posBox.textContent = this._pbnPromptText;
           negBox.textContent = this._pbnNegText;
           statusPill.textContent = status;
-          colorPill.textContent = res.num_colors > 0 ? `${res.num_colors} colors` : "colors: omitted";
+          colorPill.textContent = (res.color_palette || "natural_clustered").replace(/_/g, " ");
           const tok = res.est_tokens ?? 0;
           tokPill.textContent = `~${tok} tok`;
           const warn = res.dialect === "diffusion_img2img" && tok > 75;
@@ -784,7 +784,7 @@ app.registerExtension({
           const payload = {};
           for (const w of this.widgets || []) {
             if (
-              ["style", "detail_level", "num_colors", "dialect", "no_outlines", "subject_focus", "background"].includes(
+              ["style", "detail_level", "color_palette", "dialect", "no_outlines", "subject_focus", "background"].includes(
                 w.name
               )
             ) {
