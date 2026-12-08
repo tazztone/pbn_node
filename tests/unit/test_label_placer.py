@@ -337,17 +337,72 @@ class TestLabelPlacer:
         assert ld2.font_sizes[2] == placer2.tiny_font_size
 
     def test_leader_line_recovers_small_enclosed_region(self):
-        """A small high-contrast region (area ~25 px²) inside a large host receives a leader callout."""
-        host = Polygon([(0, 0), (120, 0), (120, 120), (0, 120)], [[(55, 55), (60, 55), (60, 60), (55, 60)]])
-        tiny = Polygon([(55, 55), (60, 55), (60, 60), (55, 60)])  # area=25 < eff_tiny=80, >= min_leader=16
+        """A medium-small narrow region (area=72, width=4) inside a large host receives a leader callout."""
+        host = Polygon([(0, 0), (140, 0), (140, 140), (0, 140)], [[(50, 58), (68, 58), (68, 62), (50, 62)]])
+        ribbon = Polygon([(50, 58), (68, 58), (68, 62), (50, 62)])  # area=72 < eff_tiny=80, width=4 >= 2.2
         placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0, enable_leader_lines=True)
-        ld = placer.place_labels({1: host, 2: tiny}, width=120, height=120)
+        ld = placer.place_labels({1: host, 2: ribbon}, width=140, height=140)
 
         assert 1 in ld.positions
         assert 2 not in ld.positions  # positions stays strictly interior
         assert 2 not in ld.skipped_regions
         assert 2 in ld.leader_labels
         anchor, text_pt, fs = ld.leader_labels[2]
-        assert tiny.contains(anchor) or tiny.covers(anchor)
+        assert ribbon.contains(anchor) or ribbon.covers(anchor)
         assert host.contains(text_pt)
         assert fs == placer.tiny_font_size
+
+    def test_tiny_speck_and_hairline_remain_unlabeled(self):
+        """Tiny specks (area=25) and ultra-thin hairlines (width<2.2) stay cleanly unlabeled."""
+        speck_hole = [(40, 40), (45, 40), (45, 45), (40, 45)]
+        hair_hole = [(30, 100), (100, 100), (100, 101), (30, 101)]
+        host = Polygon([(0, 0), (160, 0), (160, 160), (0, 160)], [speck_hole, hair_hole])
+        speck = Polygon(speck_hole)  # area=25 < 64
+        hairline = Polygon(hair_hole)  # area=70 >= 64, but approx_width=1.97 < 2.2
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0, enable_leader_lines=True)
+        ld = placer.place_labels({1: host, 2: speck, 3: hairline}, width=160, height=160)
+
+        assert 2 in ld.skipped_regions and 2 not in ld.leader_labels
+        assert 3 in ld.skipped_regions and 3 not in ld.leader_labels
+
+    def test_shared_leader_groups_nearby_same_color_regions(self):
+        """Nearby same-color small regions share one leader number with multiple spokes."""
+        r2 = [(40, 50), (58, 50), (58, 54), (40, 54)]  # area=72, color 0
+        r3 = [(62, 74), (80, 74), (80, 78), (62, 78)]  # area=72, color 0, ~31px away
+        r4 = [(40, 96), (58, 96), (58, 100), (40, 100)]  # area=72, color 1 (different color)
+        host = Polygon([(0, 0), (180, 0), (180, 180), (0, 180)], [r2, r3, r4])
+        regions = {1: host, 2: Polygon(r2), 3: Polygon(r3), 4: Polygon(r4)}
+        colors = {1: 2, 2: 0, 3: 0, 4: 1}
+        placer = LabelPlacer(label_mode="polylabel", numbers_density=0.0, enable_leader_lines=True)
+        ld = placer.place_labels(regions, width=180, height=180, region_colors=colors)
+
+        assert {2, 3, 4} <= set(ld.leader_labels)
+        _, pt2, _ = ld.leader_labels[2]
+        _, pt3, _ = ld.leader_labels[3]
+        _, pt4, _ = ld.leader_labels[4]
+        assert pt2.equals(pt3)
+        assert not pt2.equals(pt4)
+
+    def test_svg_deduplicates_shared_leader_text(self):
+        """SVG emits one <line> per spoke and a single deduplicated <text> for a shared hub."""
+        import numpy as np
+
+        from pbn_node.backend.models import ColorPalette
+        from pbn_node.backend.svg_generation.svg_generator import SVGGenerator
+
+        r2 = [(40, 50), (58, 50), (58, 54), (40, 54)]
+        r3 = [(62, 74), (80, 74), (80, 78), (62, 78)]
+        host = Polygon([(0, 0), (180, 0), (180, 180), (0, 180)], [r2, r3])
+        regions = {1: host, 2: Polygon(r2), 3: Polygon(r3)}
+        colors = {1: 1, 2: 0, 3: 0}
+        ld = LabelPlacer(label_mode="polylabel", numbers_density=0.0, enable_leader_lines=True).place_labels(
+            regions, width=180, height=180, region_colors=colors
+        )
+        palette = ColorPalette(
+            colors=np.zeros((2, 3), dtype=np.float32),
+            hex_colors=["#ff0000", "#0000ff"],
+            color_count=2,
+        )
+        svg = SVGGenerator().generate_svg(regions, ld, palette, region_colors=colors)
+        assert svg.count("<line ") == 2
+        assert svg.count('<text data-color-index="1"') == 1

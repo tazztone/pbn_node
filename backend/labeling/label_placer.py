@@ -436,7 +436,11 @@ class LabelPlacer:
         return extras
 
     def place_labels(
-        self, regions: dict[int, Polygon], width: int | None = None, height: int | None = None
+        self,
+        regions: dict[int, Polygon],
+        width: int | None = None,
+        height: int | None = None,
+        region_colors: dict[int, int] | None = None,
     ) -> LabelData:
         """
         Complete label placement pipeline.
@@ -445,9 +449,10 @@ class LabelPlacer:
             regions: Dictionary of region ID to Polygon
             width: Optional image width to prevent edge cut-offs
             height: Optional image height to prevent edge cut-offs
+            region_colors: Optional region ID -> 0-based color index map for grouping nearby callouts
 
         Returns:
-            LabelData with positions, font sizes, skipped regions, and extra_labels
+            LabelData with positions, font sizes, skipped regions, and extra/leader labels
         """
         positions = {}
         font_sizes = {}
@@ -609,7 +614,8 @@ class LabelPlacer:
 
         leader_labels: dict[int, tuple[Point, Point, int]] = {}
         if self.enable_leader_lines and skipped_regions:
-            min_leader_area = max(12.0, 16.0 * area_scale)
+            min_leader_area = max(48.0, 64.0 * area_scale)
+            min_leader_width = 2.2 * res_scale
             host_area_floor = 300.0 * area_scale
             host_polys = [
                 (rid, poly, poly.bounds)
@@ -623,6 +629,13 @@ class LabelPlacer:
                 excl_h, excl_w = self._exclusion_mask.shape[:2] if self._exclusion_mask is not None else (0, 0)
                 min_b_dist = eff_tiny_fs * 0.7
 
+                # Group nearby same-color callouts onto one shared number (up to 4 spokes)
+                color_hubs: dict[int, list[tuple[Point, list[float]]]] = {}
+                max_spokes_per_hub = 4
+                max_shared_dist = 55.0 * res_scale
+                min_shared_dist = eff_tiny_fs * 1.1
+                min_spoke_angle_sep = math.radians(22.0)
+
                 skipped_sorted = sorted(
                     skipped_regions,
                     key=lambda rid: (
@@ -634,10 +647,38 @@ class LabelPlacer:
                     poly = regions.get(rid)
                     if poly is None or not poly.is_valid or poly.is_empty or poly.area < min_leader_area:
                         continue
+                    approx_width = 2.0 * poly.area / max(poly.length, 1e-6)
+                    if approx_width < min_leader_width:
+                        continue
                     try:
                         anchor = poly.representative_point()
                     except Exception:
                         continue
+
+                    c_idx = region_colors.get(rid) if region_colors is not None else None
+                    if c_idx is not None and c_idx in color_hubs:
+                        best_hub: tuple[Point, list[float], float] | None = None
+                        best_hub_dist = float("inf")
+                        for hub_pt, spoke_angles in color_hubs[c_idx]:
+                            if len(spoke_angles) >= max_spokes_per_hub or poly.contains(hub_pt):
+                                continue
+                            dist = math.hypot(anchor.x - hub_pt.x, anchor.y - hub_pt.y)
+                            if dist < min_shared_dist or dist > max_shared_dist or dist >= best_hub_dist:
+                                continue
+                            ang = math.atan2(anchor.y - hub_pt.y, anchor.x - hub_pt.x)
+                            if any(
+                                abs((ang - prev + math.pi) % (2.0 * math.pi) - math.pi) < min_spoke_angle_sep
+                                for prev in spoke_angles
+                            ):
+                                continue
+                            best_hub = (hub_pt, spoke_angles, ang)
+                            best_hub_dist = dist
+                        if best_hub is not None:
+                            hub_pt, spoke_angles, ang = best_hub
+                            leader_labels[rid] = (anchor, hub_pt, eff_tiny_fs)
+                            spoke_angles.append(ang)
+                            skipped_regions.discard(rid)
+                            continue
 
                     best_pt: Point | None = None
                     best_score = float("-inf")
@@ -675,6 +716,9 @@ class LabelPlacer:
                         leader_labels[rid] = (anchor, best_pt, eff_tiny_fs)
                         placed_coords.append((float(best_pt.x), float(best_pt.y), eff_tiny_fs))
                         skipped_regions.discard(rid)
+                        if c_idx is not None:
+                            ang = math.atan2(anchor.y - best_pt.y, anchor.x - best_pt.x)
+                            color_hubs.setdefault(c_idx, []).append((best_pt, [ang]))
 
         return LabelData(
             positions=positions,

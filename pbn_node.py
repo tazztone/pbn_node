@@ -603,6 +603,16 @@ class PaintByNumberNode(io.ComfyNode):
                     "(0 = off; 25-36 recommended for flat art/portraits)."
                 ),
             ),
+            io.Boolean.Input(
+                "use_leader_lines",
+                default=True,
+                optional=True,
+                advanced=True,
+                tooltip=(
+                    "Place shared/callout leader lines for medium-small regions that cannot fit an interior number. "
+                    "Tiny specks and thin hairlines remain cleanly unlabeled."
+                ),
+            ),
         ]
 
     @classmethod
@@ -689,6 +699,7 @@ class PaintByNumberNode(io.ComfyNode):
         colored_outline_opacity=0.25,
         use_bilateral=True,
         contrast_merge_thresh=0.0,
+        use_leader_lines=True,
     ):
         # 1. Build ProcessingParameters directly from declared args
         proc_params = ProcessingParameters(
@@ -721,6 +732,7 @@ class PaintByNumberNode(io.ComfyNode):
             colored_outline_opacity=colored_outline_opacity,
             use_bilateral=use_bilateral,
             contrast_merge_thresh=contrast_merge_thresh,
+            use_leader_lines=use_leader_lines,
         )
 
         # 2. Apply preset overrides via dataclasses.replace

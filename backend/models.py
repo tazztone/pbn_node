@@ -86,6 +86,7 @@ class ProcessingParameters:
     colored_outline_opacity: float = 0.25
     use_bilateral: bool = True
     contrast_merge_thresh: float = 0.0
+    use_leader_lines: bool = True
 
     def __post_init__(self):
         # Validate simplification range

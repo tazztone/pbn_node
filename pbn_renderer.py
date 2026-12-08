@@ -292,11 +292,12 @@ class PBNRenderer:
                 cv2.LINE_AA,
             )
 
-        # Draw leader/callout lines and labels
+        # Draw leader/callout spokes first, then deduplicated hub numbers
         h_c, w_c = canvas.shape[:2]
         leader_color = (0, 0, 0) if is_colored else line_bgr
         leader_lw = max(1, int(round(0.6 * scale_avg)))
         dot_r = max(1, int(round(1.5 * scale_avg)))
+        leader_texts: dict[tuple[int, int, str], int] = {}
         for region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
             ax, ay = round(anchor.x * scale_x), round(anchor.y * scale_y)
             tx, ty = round(text_pt.x * scale_x), round(text_pt.y * scale_y)
@@ -313,7 +314,9 @@ class PBNRenderer:
                 label_text = str(region_colors[region_id] + 1)
             else:
                 label_text = "?"
+            leader_texts.setdefault((tx, ty, label_text), font_size)
 
+        for (tx, ty, label_text), font_size in leader_texts.items():
             if is_colored and 0 <= ty < h_c and 0 <= tx < w_c:
                 b, g, r = [int(v) for v in canvas[ty, tx]]
                 lum = 0.299 * r + 0.587 * g + 0.114 * b

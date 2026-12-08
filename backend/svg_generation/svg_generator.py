@@ -259,6 +259,7 @@ class SVGGenerator:
             svg_parts.append(f'fill="{text_color}" ')
             svg_parts.append(f'font-size="{font_size}">{label_text}</text>\n')
 
+        seen_leader_texts: set[tuple[float, float, str]] = set()
         for region_id, _anchor, text_pt, font_size in labels.iter_leader_labels():
             x, y = float(text_pt.x), float(text_pt.y)
             label_text = str(region_id)
@@ -267,6 +268,11 @@ class SVGGenerator:
                 color_idx = region_colors[region_id]
                 label_text = str(color_idx + 1)
                 text_idx_attr = f' data-color-index="{color_idx + 1}"'
+
+            dedup_key = (round(x, 1), round(y, 1), label_text)
+            if dedup_key in seen_leader_texts:
+                continue
+            seen_leader_texts.add(dedup_key)
 
             if print_mode:
                 svg_parts.append(

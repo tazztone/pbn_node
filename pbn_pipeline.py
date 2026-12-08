@@ -425,8 +425,14 @@ class ImageProcessor:
             label_mode=p.label_mode,
             lineart=lineart_map,
             numbers_density=p.numbers_density,
+            enable_leader_lines=p.use_leader_lines,
         )
-        label_data = label_placer.place_labels(cleaned_regions, width=w, height=h)
+        label_data = label_placer.place_labels(
+            cleaned_regions,
+            width=w,
+            height=h,
+            region_colors=renumbered_colors,
+        )
 
         svg_regions = cleaned_regions
         svg_borders = renumbered_borders
