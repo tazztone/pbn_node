@@ -81,16 +81,18 @@ def _render_summary(result: SVGResult, report: EvaluationReport, ow: int, oh: in
                 cv2.fillPoly(fill_mask, [_scaled_coords(poly.exterior.coords, sx, sy)], 255)
     canvas[fill_mask == 0] = (0, 0, 255)
 
-    # Unlabeled regions in amber, thin slivers in magenta
+    # Unlabeled regions above the tiny-speck floor in amber, thin slivers in magenta
     skipped = result.label_data.skipped_regions
     thin_ids = report.metrics.thin_region_ids
+    area_scale = max(1.0, (report.metrics.working_width * report.metrics.working_height) / 1_000_000.0)
+    min_flag_area = max(48.0, 64.0 * area_scale)
     for rid, poly in result.cleaned_regions.items():
         if poly is None or poly.is_empty:
             continue
         pts = _scaled_coords(poly.exterior.coords, sx, sy)
         if rid in thin_ids:
             cv2.fillPoly(canvas, [pts], (220, 40, 220))
-        elif rid in skipped:
+        elif rid in skipped and poly.area >= min_flag_area:
             cv2.fillPoly(canvas, [pts], (0, 180, 255))
 
     return canvas
@@ -137,14 +139,16 @@ def _render_paintability(
     skipped = result.label_data.skipped_regions
     micro_ids = report.metrics.micro_region_ids
     thin_ids = report.metrics.thin_region_ids
+    area_scale = max(1.0, (report.metrics.working_width * report.metrics.working_height) / 1_000_000.0)
+    min_flag_area = max(48.0, 64.0 * area_scale)
 
     sorted_regions = sorted(result.cleaned_regions.items(), key=lambda item: item[1].area, reverse=True)
     for rid, poly in sorted_regions:
         if poly is None or poly.is_empty:
             continue
         pts = _scaled_coords(poly.exterior.coords, sx, sy)
-        if rid in skipped or rid in thin_ids:
-            col = (55, 65, 225)  # Red: unlabeled or thin sliver
+        if (rid in skipped and poly.area >= min_flag_area) or rid in thin_ids:
+            col = (55, 65, 225)  # Red: unlabeled paintable region or thin sliver
         elif rid in micro_ids:
             col = (40, 200, 235)  # Yellow: micro region
         else:

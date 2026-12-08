@@ -472,3 +472,31 @@ def test_ai_preprocess_tip_only_on_noisy_photo_with_warnings():
     )
     rep_clean = evaluate_metrics(m_clean, params, strictness="balanced")
     assert "AI_PREPROCESS_TIP" not in {i.code for i in rep_clean.issues}
+
+
+def test_area_weighted_label_coverage_ignores_tiny_unlabeled_specks():
+    # Large 100x100 labeled region + two 5x6 (30 px²) skipped specks
+    r_big = Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])
+    s1 = Polygon([(105, 0), (110, 0), (110, 6), (105, 6)])
+    s2 = Polygon([(105, 10), (110, 10), (110, 16), (105, 16)])
+    res_specks = _make_svg_result(
+        {1: r_big, 2: s1, 3: s2},
+        region_colors={1: 0, 2: 1, 3: 1},
+        working_size=(120, 120),
+        skipped_regions={2, 3},
+    )
+    rep_specks = evaluate_frame(res_specks, ProcessingParameters(num_colors=2), strictness="balanced")
+    assert rep_specks.metrics.label_coverage > 0.99
+    assert "LOW_LABEL_COVERAGE" not in {i.code for i in rep_specks.issues}
+
+    # Contrast with a large 5000 px² unlabeled region -> drops coverage and triggers LOW_LABEL_COVERAGE
+    r_unlabeled = Polygon([(100, 0), (150, 0), (150, 100), (100, 100)])
+    res_missing = _make_svg_result(
+        {1: r_big, 2: r_unlabeled},
+        region_colors={1: 0, 2: 1},
+        working_size=(160, 120),
+        skipped_regions={2},
+    )
+    rep_missing = evaluate_frame(res_missing, ProcessingParameters(num_colors=2), strictness="balanced")
+    assert rep_missing.metrics.label_coverage < 0.70
+    assert "LOW_LABEL_COVERAGE" in {i.code for i in rep_missing.issues}

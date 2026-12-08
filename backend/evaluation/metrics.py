@@ -344,9 +344,16 @@ def analyze_result(
     thin_sliver_count = len(thin_region_ids)
     thin_sliver_ratio = thin_sliver_count / total_regions if total_regions > 0 else 0.0
 
+    labeled_ids = set(result.label_data.positions.keys()) | set(result.label_data.leader_labels.keys())
     labeled_count = len(result.label_data.positions) + len(result.label_data.leader_labels)
     unlabeled_count = len(result.label_data.skipped_regions)
-    label_coverage = labeled_count / total_regions if total_regions > 0 else 1.0
+    total_region_area = sum(areas)
+    labeled_area = sum(
+        float(poly.area)
+        for rid, poly in regions.items()
+        if rid in labeled_ids and poly is not None and not poly.is_empty
+    )
+    label_coverage = (labeled_area / total_region_area) if total_region_area > 0.0 else 1.0
 
     median_font_mm: float | None = None
     if mm_per_px > 0.0 and result.label_data.font_sizes:
