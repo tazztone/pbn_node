@@ -98,14 +98,14 @@ Non-custom presets overwrite the preset-controlled widgets; `custom` leaves
 manual values untouched. The JavaScript preview duplicates this table, so
 update both `PRESETS` in `pbn_node.py` and `PBN_PRESETS` in `js/pbn_preview.js`.
 
-| Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Bilateral / Auto-prep | Auto-saliency | Smooth kernel | Contrast gate ΔE |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `fast` | off | 10.0 | off / 5 | off | centroid | off | off | on / off | off | 9 | 0.0 |
-| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on / on | off | 9 | 0.0 |
-| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on / on | on | 7 | 25.0 |
-| `flat_art` | on | 5.0 | off / 3 | on | polylabel | off | off | off / off | off | 1 | 22.0 |
-| `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on / on | off | 11 | 0.0 |
-| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
+| Preset | CIEDE2000 | Merge ΔE | Thin cleanup / min width | Shared borders | Label mode | Bézier | Auto-albedo | Bilateral / Auto-prep | Auto-saliency | Smooth kernel | Contrast gate ΔE | Shadow lift |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `fast` | off | 10.0 | off / 5 | off | centroid | off | off | on / off | off | 9 | 0.0 | 0.25 |
+| `balanced` | on | 10.0 | on / 5 | on | polylabel | on | off | on / on | off | 9 | 28.0 | 0.25 |
+| `portrait` | on | 7.0 | on / 4 | on | polylabel | on | on | on / on | on | 7 | 25.0 | 0.25 |
+| `flat_art` | on | 5.0 | off / 3 | on | polylabel | on | off | off / off | off | 1 | 22.0 | 0.25 |
+| `landscape` | on | 11.0 | on / 6 | on | polylabel | on | off | on / on | off | 11 | 0.0 | 0.25 |
+| `custom` | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged | unchanged |
 
 ### Outputs
 
@@ -138,13 +138,17 @@ evaluates `PBN_DATA` locally via `backend/evaluation/` without external APIs or 
 ### Evaluation engine (`backend/evaluation/`)
 
 - **`metrics.py`** computes hole-aware `fill_coverage` and `render_coverage` in `working_size`,
-  `micro_region_ratio`, inscribed-diameter `thin_sliver_ratio`, physical `mm` print legibility
-  (when `print_width_cm > 0`), palette duplicate/tiny-pot checks, source CIEDE2000 fidelity
-  (overall, chromatic `C* > 35`, and dark `L* < 30`), `edge_violation_ratio`, and `input_flatness`.
-- **`advisor.py`** applies a 2-stage conflict-resolved rule engine: Stage A checks input-style vs
-  preset alignment (`flat_art` vs photo smoothing), and Stage B merges targeted parameter fixes
-  by priority with mode guards (`custom_palette` and auto `k`). Scores decompose into Geometry (30),
-  Paintability (30), Color (25), and Structure (15, redistributed when no barriers exist).
+  `micro_region_ratio` (aligned to `max(100, pixels / 10000)`), inscribed-diameter `thin_sliver_ratio`,
+  physical `mm` print legibility (when `print_width_cm > 0`), palette duplicate/tiny-pot checks,
+  source CIEDE2000 fidelity (overall, chromatic `C* > 35`, and dark `L* < 30`),
+  high-contrast `source_detail_loss` (gradient attenuation + ΔE on strong source edges),
+  `edge_violation_ratio`, `prior_warnings`, and `input_flatness` (4×4 tile-median interior 5×5 LAB std).
+- **`advisor.py`** applies a 2-stage conflict-resolved rule engine: Stage 0 surfaces `INVALID_LINEART_PRIOR`
+  when a bypassed/raw-image `lineart` input is rejected; Stage A checks input-style vs preset alignment
+  (`flat_art >= 0.62` vs photo smoothing `< 0.35`); and Stage B merges targeted parameter fixes by
+  priority with mode guards (`custom_palette` and auto `k`), `DETAIL_OVER_SMOOTHED` / `OVERSIZED_MIN_REGION`
+  checks, and safe escalation caps (`min_region_width <= 6`, `smoothing_kernel_size <= 11`, `min_region_size <= 240`).
+  Scores decompose into Geometry (30), Paintability (30), Color (25), and Structure (15, redistributed when no barriers exist).
 - **`overlay.py`** renders the 4 diagnostic overlay modes with a metrics header bar.
 - **`js/pbn_preview.js`** renders an inline `PBNEvalNode` status card and a 1-click
   **Apply Suggested Settings** button that traverses `pbn_data` links (including `Reroute`s) to
@@ -196,11 +200,12 @@ frame in an execution. `process_array()` reports progress through
 
 ### Stage 1 — Preprocessing
 
-A rank-order median pre-filter (`k=5`, skipped when an explicit `lineart` prior is
+A rank-order median pre-filter (`k=3`, skipped when an explicit `lineart` prior is
 active so thin edges remain crisp) followed by a bilateral filter (`d=15`,
-color/space σ `100`) flattens repeating textures while keeping structural edges.
+color/space σ `100`) flattens repeating textures while keeping structural edges and 3px+ facial features.
 Optional CLAHE is available through `use_clahe` on `ProcessingParameters` but is
-not a node widget.
+not a node widget. `Preprocessor.estimate_flatness` measures 4×4 tile-median interior 5×5 LAB std
+(excluding step edges) at `<= 1024 px` so `auto_preprocess` and `PBNEvalNode` separate flat illustrations from photos.
 
 When depth or `detail_mask` is present, far/low-detail background pixels receive
 a second stronger bilateral pass before silhouette and focal sharpening. Around
@@ -258,13 +263,14 @@ matrix cached on the quantizer for Stage 4.
 
 ### Stage 4 — Region segmentation
 
-- **Smoothing.** A majority vote over the color-label matrix, accelerated by a
-  precomputed 1-channel guided filter (grayscale guide) or 2-channel guided
-  filter (image + depth). Far/low-detail background regions use a coarser
-  majority kernel (`k_bg`) while `detail_mask` regions use a finer kernel
-  (`k_detail`). Lineart/depth/normal barriers attenuate the vote and preserve
-  original labels at strong edges. With a segmentation mask (≤128 classes), each
-  class is smoothed in isolation.
+- **AA-fringe cleanup & smoothing.** `_clean_aa_fringes` strips 1px interpolated transition halos
+  along flat-region borders without touching high-contrast strokes. A majority vote over the color-label
+  matrix, accelerated by a precomputed 1-channel guided filter (grayscale guide) or 2-channel guided
+  filter (image + depth), then smooths noise; when `contrast_merge_thresh > 0`, coherent `>= 12 px`
+  high-contrast features (eyes, eyebrows, glasses, lips) are preserved through majority voting.
+  Far/low-detail background regions use a coarser majority kernel (`k_bg`) while `detail_mask` regions
+  use a finer kernel (`k_detail`). Lineart/depth/normal barriers attenuate the vote and preserve
+  original labels at strong edges. With a segmentation mask (≤128 classes), each class is smoothed in isolation.
 - **Thin cleanup.** Horizontal and vertical scanline passes plus a
   distance-transform diagonal-sliver pass merge thin ribbons narrower than
   `min_region_width`, unless a strong barrier vetoes the merge.
@@ -273,7 +279,9 @@ matrix cached on the quantizer for Stage 4.
   `LabelPlacer`'s legibility floor) or with a distance-transform inscribed
   radius too narrow for `min_region_width` (relaxed inside `detail_mask`) are
   folded into the neighbor with the lowest CIEDE2000 + edge + segmentation +
-  depth cost via a RAG priority queue.
+  depth cost via a RAG priority queue. Repetitive-confetti damping disables
+  `contrast_merge_thresh` exemption when a host borders `>= 5` tiny same-color
+  sub-threshold islands (e.g. polka-dot noise) while keeping unique focal features intact.
 - **Depth split.** Without a segmentation mask and with
   `depth_strength >= 0.3`, same-color regions are split across strong depth
   silhouettes; barrier pixels are assigned to the depth-closest component.
@@ -294,9 +302,9 @@ When both `use_bezier_smooth` and `use_shared_borders` are enabled (default for
 `balanced`, `portrait`, `flat_art`, and `landscape`), `smooth_shared_partition`
 deduplicates and simplifies each internal shared border chain once with
 barrier-adaptive tolerance (`simplification × (1.35 − 0.85 × edge_score)`),
-applies junction-pinned Chaikin corner-cutting (`iterations=1`) to reconstruct
+applies junction- and sharp-corner-pinned (`>60°`) Chaikin corner-cutting (`iterations=1`) to reconstruct
 smoothed Shapely/raster polygons via `shapely.ops.polygonize`, and caches the
-pre-Chaikin control partition + pinned junction/frame vertices so Stage 6 can emit
+pre-Chaikin control partition + pinned junction/corner/frame vertices so Stage 6 can emit
 exact junction-pinned quadratic B-spline (`Q`) SVG paths.
 
 Otherwise, contours are simplified with Visvalingam-Whyatt in `O(N log N)` time
@@ -348,7 +356,7 @@ and vector outputs evolve independently.
 
 | Mode | Raster output | SVG output |
 |---|---|---|
-| `colored` | Filled regions, visible labels, and shared borders drawn in region color when enabled to seal raster gaps. | Colored fills + labels; strokes match fills. |
+| `colored` | 2× supersampled antialiased filled regions (without 2px border bloat), visible labels, and optional subtle outlines. | Colored fills + labels; strokes match fills. |
 | `outline` | White background, `print_line_color` (default `#888888`) outlines, labels. | Print-style white fills + `print_line_color` boundaries. |
 | `quantized` | Raw quantized raster; no renderer. | Still generated from the vector result. |
 | `print_svg` | White background, `print_line_color` deduplicated shared borders + frame when shared borders are enabled, labels. | Primary print artifact: white fills, `print_line_color` boundaries, shared borders when enabled. |
@@ -369,7 +377,8 @@ swatch, hex, RGB values (or paint name when `custom_palette` is used), and area 
   is reused. Palette charts are padded to the tallest chart before stacking.
   `SVG` and `COLOR_COUNT` outputs come from the first frame; the `pbn_svg` UI
   payload contains every frame.
-- Tensor decoding normalizes lineart and depth to `[0, 1]` (with optional
+- Tensor decoding validates `lineart` against raw-image passthroughs or dense continuous-tone images
+  (logging a warning and recording `prior_warnings` on `PBNFrameData` when ignored), normalizes lineart and depth to `[0, 1]` (with optional
   inversion), clips normals to `[0, 1]` RGB, and packs segmentation as
   grayscale class ids or 24-bit RGB (`r×65536 + g×256 + b`).
 - SVGs are written to ComfyUI's temp directory with SHA-256 content-addressed
