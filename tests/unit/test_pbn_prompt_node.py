@@ -33,7 +33,7 @@ from pbn_node.pbn_prompt_node import (
 )
 
 NEGATION_RE = re.compile(r"\b(no|zero|without)\b", re.IGNORECASE)
-FLUX_LEAK_RE = re.compile(r"\b(no|zero|without|outlines?|text|numbers)\b", re.IGNORECASE)
+FLUX_LEAK_RE = re.compile(r"\b(no|zero|without|outlines?|text|numbers|labels?|unlabeled)\b", re.IGNORECASE)
 JS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "js"))
 
 INPUT_NAMES = [
@@ -235,9 +235,35 @@ class TestTextInputs:
     def test_custom_palette_cap(self):
         spec = ", ".join(f"color{i}" for i in range(20))
         edit, _ = build_prompt(dialect="edit_instruction", custom_palette=spec)
-        assert "matching tones" in edit and "color11" in edit and "color12" not in edit
+        palette_sentence = edit[edit.index("Restrict the colors") :].split(".")[0]
+        assert "matching tones" in palette_sentence and "color0" in palette_sentence and "color19" in palette_sentence
+        assert palette_sentence.count(", and ") == 1
         tags, _ = build_prompt(dialect="diffusion_img2img", custom_palette=spec)
-        assert "color3" in tags and "color4" not in tags
+        palette = tags[tags.index("limited palette of") :].split(", medium shapes")[0]
+        assert "color0" in palette and "color19" in palette and palette.count("color") == 4
+
+    def test_truncated_paint_set_spans_hues(self):
+        tags, _ = build_prompt(dialect="diffusion_img2img", custom_palette="acrylic_12")
+        palette = tags[tags.index("limited palette of") :].split(", medium shapes")[0]
+        assert "Titanium White" not in palette and "Mars Black" not in palette
+        assert len(palette.split(",")) == 4
+        edit, _ = build_prompt(dialect="edit_instruction", custom_palette="acrylic_24")
+        palette_sentence = edit[edit.index("Restrict the colors") :].split(".")[0]
+        assert palette_sentence.count(", and ") == 1 and "matching tones" in palette_sentence
+
+    def test_negative_focus_dropped_outside_edit_dialect(self):
+        edit, _ = build_prompt(dialect="edit_instruction", subject_focus="do not change the hat")
+        assert "Do not change the hat." in edit
+        for dialect in ("flux_natural", "diffusion_img2img"):
+            prompt, _ = build_prompt(dialect=dialect, subject_focus="do not change the hat")
+            assert "hat" not in prompt and "Clear focus on do not" not in prompt
+            assert prompt == build_prompt(dialect=dialect)[0]
+
+    def test_extra_terminal_punctuation(self):
+        edit, _ = build_prompt(dialect="edit_instruction", extra_instructions="keep it bright!")
+        assert "Keep it bright!" in edit and "!." not in edit
+        tags, _ = build_prompt(dialect="diffusion_img2img", extra_instructions="keep it bright!")
+        assert "keep it bright" in tags and "!" not in tags
 
 
 class TestPayload:

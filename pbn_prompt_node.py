@@ -187,7 +187,7 @@ BACKGROUND_CLAUSES: dict[str, Clause] = {
 FINISH = Clause(
     "Render with soft even lighting and solid edge-to-edge matte fills, with no outlines, brushstrokes, "
     "gradients, cast shadows, text, or numbers.",
-    "Rendered with soft even lighting, smooth edge-to-edge solid matte fills, and clean unlabeled artwork.",
+    "Rendered with soft even lighting, smooth edge-to-edge solid matte fills, and clean full-bleed illustration.",
     "soft even lighting, lineless matte fills, clean artwork",
 )
 
@@ -207,8 +207,11 @@ _POS_IMPERATIVE_RE = re.compile(
     r"^(?:please\s+)?(?:keep|preserve|maintain|retain|focus(?:\s+on)?|protect|highlight)\s+", re.IGNORECASE
 )
 _ANY_IMPERATIVE_RE = re.compile(
-    r"^(?:please\s+)?(?:keep|preserve|maintain|retain|focus|protect|highlight|do\s+not|don't)\b", re.IGNORECASE
+    r"^(?:please\s+)?(?:keep|preserve|maintain|retain|focus|protect|highlight|do\s+not|don't|never|avoid)\b",
+    re.IGNORECASE,
 )
+_NEG_IMPERATIVE_RE = re.compile(r"^(?:please\s+)?(?:do\s+not|don't|never|avoid)\b", re.IGNORECASE)
+_NEUTRAL_NAME_RE = re.compile(r"\b(?:white|black|gray|grey|titanium|ivory|mars)\b", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 _HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
@@ -289,14 +292,29 @@ def resolve_custom_palette_names(spec: Any) -> list[str]:
     return _dedupe([name or _hex_to_color_name(hx) for hx, name in zip(hex_colors, names, strict=True)])
 
 
+def _sample_palette_names(names: list[str], cap: int) -> list[str]:
+    """Pick up to `cap` names spread across the list, preferring chromatic over neutral ones."""
+    if len(names) <= cap:
+        return names
+    chromatic = [n for n in names if not _NEUTRAL_NAME_RE.search(n)]
+    pool = chromatic if len(chromatic) >= cap else chromatic + [n for n in names if n not in chromatic]
+    if len(pool) <= cap:
+        return pool
+    step = (len(pool) - 1) / (cap - 1) if cap > 1 else 0.0
+    return [pool[round(i * step)] for i in range(cap)]
+
+
 def _palette_clause(names: list[str], dialect: str) -> str:
     cap = 4 if dialect == "diffusion_img2img" else 12
-    shown = names[:cap]
+    shown = _sample_palette_names(names, cap)
     if dialect == "diffusion_img2img":
         return f"limited palette of {', '.join(shown)}"
-    joined = ", ".join(shown[:-1]) + f", and {shown[-1]}" if len(shown) > 1 else shown[0]
     if len(names) > cap:
-        joined += ", and matching tones"
+        joined = f"{', '.join(shown)}, and matching tones"
+    elif len(shown) > 1:
+        joined = f"{', '.join(shown[:-1])}, and {shown[-1]}"
+    else:
+        joined = shown[0]
     if dialect == "edit_instruction":
         return f"Restrict the colors to a cohesive palette of {joined}."
     return f"The color palette is built from {joined}."
@@ -309,6 +327,8 @@ def _focus_clause(focus: str, dialect: str) -> str:
         if _ANY_IMPERATIVE_RE.match(focus):
             return f"{focus[0].upper()}{focus[1:]}."
         return f"Keep clear focus on {focus}."
+    if _NEG_IMPERATIVE_RE.match(focus):
+        return ""
     stripped = _POS_IMPERATIVE_RE.sub("", focus).strip().rstrip(".")
     if not stripped:
         return ""
@@ -321,8 +341,9 @@ def _extra_clause(extra: str, dialect: str) -> str:
     if not extra:
         return ""
     if dialect == "diffusion_img2img":
-        return extra.replace(".", ",").strip(", ")
-    return f"{extra[0].upper()}{extra[1:]}."
+        return re.sub(r"[.!?]+", ",", extra).strip(", ")
+    body = f"{extra[0].upper()}{extra[1:]}"
+    return body if body[-1] in ".!?" else f"{body}."
 
 
 def _normalize(params: dict[str, Any]) -> dict[str, Any]:
