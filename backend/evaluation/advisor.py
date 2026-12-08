@@ -628,6 +628,33 @@ def evaluate_metrics(
             )
         )
 
+    # 9. Non-blocking AI pre-stylization tip for complex/noisy photos with warnings
+    _ai_tip_triggers = {
+        "HIGH_COLOR_ERROR",
+        "ACCENT_COLOR_LOSS",
+        "EXCESS_MICRO_REGIONS",
+        "EXCESS_THIN_SLIVERS",
+        "DETAIL_OVER_SMOOTHED",
+    }
+    if (
+        metrics.input_flatness is not None
+        and metrics.input_flatness < 0.35
+        and any(i.code in _ai_tip_triggers for i in issues)
+    ):
+        issues.append(
+            DiagnosticIssue(
+                severity="info",
+                code="AI_PREPROCESS_TIP",
+                title="Consider AI pre-stylization for cleaner regions",
+                detail=(
+                    "Complex/textured input (flatness < 0.35); pre-stylizing upstream with "
+                    "Paint By Number Edit Prompt and using the 'flat_art' preset yields cleaner paintable shapes."
+                ),
+                param_tweaks={},
+                priority=10,
+            )
+        )
+
     # Sort issues by priority descending, resolve param conflicts (first-writer-wins)
     issues.sort(key=lambda item: item.priority, reverse=True)
     suggested_params: dict[str, Any] = {}

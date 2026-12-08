@@ -2,11 +2,12 @@ from comfy_api.latest import ComfyExtension, io
 
 from .pbn_eval_node import PBNEvalNode
 from .pbn_node import PaintByNumberNode
+from .pbn_prompt_node import PBNPromptNode
 
 
 class PBNExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [PaintByNumberNode, PBNEvalNode]
+        return [PaintByNumberNode, PBNEvalNode, PBNPromptNode]
 
 
 async def comfy_entrypoint() -> PBNExtension:

@@ -406,3 +406,54 @@ def test_inverted_lineart_and_invalid_prior_advisor_rules():
     )
     assert "INVALID_PRIOR" in {i.code for i in rep_p.issues}
     assert "INVALID_LINEART_PRIOR" not in {i.code for i in rep_p.issues}
+
+
+def test_ai_preprocess_tip_only_on_noisy_photo_with_warnings():
+    params = ProcessingParameters(num_colors=24, preset="balanced")
+
+    # Photo (flatness 0.15 < 0.35) + excess micro warning -> info AI_PREPROCESS_TIP
+    m_noisy_warn = EvaluationMetrics(
+        working_width=1024,
+        working_height=1024,
+        total_regions=500,
+        speck_count=120,
+        speck_ratio=0.24,
+        micro_region_count=120,
+        micro_region_ratio=0.24,
+        thin_sliver_count=5,
+        thin_sliver_ratio=0.01,
+        largest_region_ratio=0.20,
+        labeled_count=490,
+        unlabeled_count=10,
+        label_coverage=0.98,
+        fill_coverage=1.0,
+        render_coverage=1.0,
+        renderer_delta=0.0,
+        actual_color_count=24,
+        requested_color_count=24,
+        color_efficiency=1.0,
+        input_flatness=0.15,
+    )
+    rep_tip = evaluate_metrics(m_noisy_warn, params, strictness="balanced")
+    tips = [i for i in rep_tip.issues if i.code == "AI_PREPROCESS_TIP"]
+    assert len(tips) == 1
+    assert tips[0].severity == "info"
+    assert tips[0].param_tweaks == {}
+
+    # Flat art (0.70 >= 0.35) with same warning -> no AI_PREPROCESS_TIP
+    m_flat = EvaluationMetrics(**{**m_noisy_warn.__dict__, "input_flatness": 0.70})
+    rep_flat = evaluate_metrics(m_flat, params, strictness="balanced")
+    assert "AI_PREPROCESS_TIP" not in {i.code for i in rep_flat.issues}
+
+    # Clean photo (0.15) with zero warnings -> no AI_PREPROCESS_TIP
+    m_clean = EvaluationMetrics(
+        **{
+            **m_noisy_warn.__dict__,
+            "speck_count": 5,
+            "speck_ratio": 0.01,
+            "micro_region_count": 5,
+            "micro_region_ratio": 0.01,
+        }
+    )
+    rep_clean = evaluate_metrics(m_clean, params, strictness="balanced")
+    assert "AI_PREPROCESS_TIP" not in {i.code for i in rep_clean.issues}
