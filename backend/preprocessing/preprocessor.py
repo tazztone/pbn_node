@@ -18,7 +18,7 @@ class Preprocessor:
     def __init__(self):
         """Initialize preprocessor with default parameters."""
         # Median + Bilateral filter parameters - strengthened for PBN
-        self.median_ksize = 5
+        self.median_ksize = 3
         self.bilateral_d = 15
         self.bilateral_sigma_color = 100
         self.bilateral_sigma_space = 100

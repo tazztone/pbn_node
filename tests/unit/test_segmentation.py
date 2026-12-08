@@ -185,3 +185,45 @@ def test_clean_aa_fringes_removes_blend_crust_keeps_dark_eyebrow():
     # 2px eyebrow and interior of 1px dark extremum stroke inside skin are NOT blends -> preserved!
     assert np.all(cleaned[8:10, 4:12] == 3)
     assert np.all(cleaned[4, 5:11] == 3)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("k_size,thresh", [(9, 28.0), (7, 25.0)])
+def test_contrast_preserving_smoothing_keeps_eyebrow_under_balanced_and_portrait(k_size, thresh):
+    from pbn_node.backend.preprocessing.preprocessor import Preprocessor
+
+    # 80x80 light skin with a 4x14px dark eyebrow bar
+    img = np.full((80, 80, 3), (185, 205, 230), dtype=np.uint8)
+    img[38:42, 33:47] = (30, 30, 35)
+
+    prep = Preprocessor()
+    filtered = prep.preprocess(img, auto_preprocess=True, use_bilateral=True)
+    # 4x14px dark eyebrow survives median(3)+bilateral
+    assert int(np.min(filtered[39:41, 35:45])) < 80
+
+    colors = np.array([[210.0, 134.0, 142.0], [32.0, 129.0, 127.0]], dtype=np.float32)
+    mat = np.ones((80, 80), dtype=np.int32)
+    mat[38:42, 33:47] = 2
+
+    seg = RegionSegmenter(
+        use_ciede2000=True,
+        use_thin_cleanup=True,
+        min_region_width=4,
+        smoothing_kernel_size=k_size,
+        min_region_size=80,
+        contrast_merge_thresh=thresh,
+    )
+    rd = seg.segment(filtered, colors, color_id_matrix=mat)
+    dark_regions = [rid for rid, cidx in rd.region_colors.items() if cidx == 1]
+    assert len(dark_regions) == 1
+    assert rd.regions[dark_regions[0]].area >= 20.0
+
+
+@pytest.mark.unit
+def test_extract_polygons_drops_degenerate_sub4_polygons():
+    seg = RegionSegmenter(min_region_size=80)
+    segmented = np.ones((40, 40), dtype=np.int32)
+    segmented[10, 10:14] = 2  # 1x4px line -> Shapely Polygon area is 0.0
+    regions, _colors = seg._extract_polygons(segmented, {1: 0, 2: 1})
+    assert 2 not in regions
+    assert all(p.area >= 4.0 for p in regions.values())

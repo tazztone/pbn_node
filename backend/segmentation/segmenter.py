@@ -485,7 +485,7 @@ class RegionSegmenter:
         idx = np.argmax(counts, axis=0)
         return unique_ids[idx]
 
-    def _smooth_pbnify_vectorized(self, mat: np.ndarray) -> np.ndarray:
+    def _smooth_pbnify_vectorized(self, mat: np.ndarray, color_dist_matrix: np.ndarray | None = None) -> np.ndarray:
         """
         Vectorized majority voting with optional guided edge-stopping and hard segmentation isolation.
         """
@@ -552,6 +552,20 @@ class RegionSegmenter:
                         mat, k_detail, attenuation, self.guide_map, depth_map=self.depth_map
                     )
                     smoothed[detail_active] = smoothed_detail[detail_active]
+
+        # Contrast-preserving guard: restore coherent >= 12px high-contrast features (eyes, brows, glasses)
+        if self.contrast_merge_thresh > 0.0 and color_dist_matrix is not None:
+            n_c = color_dist_matrix.shape[0]
+            if n_c > 1:
+                de_map = color_dist_matrix[np.clip(mat, 0, n_c - 1), np.clip(smoothed, 0, n_c - 1)]
+                changed_hi = ((mat != smoothed) & (de_map >= self.contrast_merge_thresh)).astype(np.uint8)
+                if np.any(changed_hi):
+                    num_l, cc_lbl, cc_stats, _ = cv2.connectedComponentsWithStats(changed_hi, connectivity=8)
+                    if num_l > 1:
+                        keep_lut = np.zeros(num_l, dtype=bool)
+                        keep_lut[1:] = cc_stats[1:, cv2.CC_STAT_AREA] >= 12
+                        keep_mask = keep_lut[cc_lbl]
+                        smoothed[keep_mask] = mat[keep_mask]
 
         # Phase 1 refinement: preserve original colors at strong edges
         if self.edge_weight_map is not None and self.lineart_strength > 0:
@@ -737,7 +751,26 @@ class RegionSegmenter:
                     return max(1.0, base_min_r * (1.0 - 0.65 * imp_u))
                 return base_min_r
 
-            hard_floor = max(6, min(36, min_region_size // 5))
+            hard_floor = max(6, min(48, min_region_size // 4))
+
+            def _primary_host(u: int) -> int:
+                best_v = 0
+                best_len = -1.0
+                for v, (b_len, _min_e) in adj[u].items():
+                    if alive[v] and b_len > best_len:
+                        best_len = b_len
+                        best_v = v
+                return best_v
+
+            host_color_small_counts: dict[tuple[int, int], int] = {}
+            if self.contrast_merge_thresh > 0.0:
+                for u in range(1, next_c):
+                    area_u = int(comp_area[u])
+                    if hard_floor <= area_u < _eff_min_size(u):
+                        h_id = _primary_host(u)
+                        if h_id > 0:
+                            key = (h_id, int(comp_color[u]))
+                            host_color_small_counts[key] = host_color_small_counts.get(key, 0) + 1
 
             def _min_neighbor_delta_e(u: int) -> float:
                 if color_dist_matrix is None:
@@ -760,12 +793,15 @@ class RegionSegmenter:
                 area_u = int(comp_area[u])
                 if area_u < hard_floor:
                     return True
-                below_thresh = area_u < _eff_min_size(u) or (
-                    compute_radius and float(comp_max_r[u]) < _eff_min_radius(u)
-                )
+                eff_sz = _eff_min_size(u)
+                below_thresh = area_u < eff_sz or (compute_radius and float(comp_max_r[u]) < _eff_min_radius(u))
                 if not below_thresh:
                     return False
                 if self.contrast_merge_thresh > 0.0 and _min_neighbor_delta_e(u) >= self.contrast_merge_thresh:
+                    h_id = _primary_host(u)
+                    rep_count = host_color_small_counts.get((h_id, int(comp_color[u])), 0) if h_id > 0 else 0
+                    if rep_count >= 6 and area_u < int(round(0.65 * eff_sz)):
+                        return True
                     return False
                 return True
 
@@ -1262,7 +1298,7 @@ class RegionSegmenter:
             color_ids = self._create_color_id_matrix(quantized, colors)
         color_dist_matrix = self._compute_color_distance_matrix(colors)
         color_ids = self._clean_aa_fringes(color_ids, color_dist_matrix=color_dist_matrix)
-        smoothed = self._smooth_pbnify_vectorized(color_ids)
+        smoothed = self._smooth_pbnify_vectorized(color_ids, color_dist_matrix=color_dist_matrix)
         if self.use_thin_cleanup and self.min_region_width > 1:
             smoothed = self._thin_region_cleanup(smoothed, self.min_region_width, color_dist_matrix=color_dist_matrix)
         segmented, initial_region_colors = self._get_regions_pbnify(smoothed, color_dist_matrix=color_dist_matrix)
@@ -1301,6 +1337,7 @@ class RegionSegmenter:
 
         h_seg, w_seg = segmented.shape[:2]
         eff_min = self.min_region_size if self.min_region_size is not None else max(10, (h_seg * w_seg) // 10000)
+        primary_floor = max(4.0, min(16.0, eff_min * 0.1))
         secondary_floor = max(8.0, min(40.0, eff_min * 0.25))
 
         # Use a safe counter for new island IDs to avoid collisions
@@ -1357,7 +1394,7 @@ class RegionSegmenter:
 
                         for part in parts:
                             if part.geom_type == "Polygon" and part.is_valid:
-                                min_part_area = secondary_floor if assigned_primary else 1.0
+                                min_part_area = secondary_floor if assigned_primary else primary_floor
                                 if part.area >= min_part_area:
                                     if not assigned_primary:
                                         regions[region_id] = part

@@ -40,7 +40,7 @@ const PBN_PRESETS = {
     auto_saliency: false,
     smoothing_kernel_size: 9,
     use_bilateral: true,
-    contrast_merge_thresh: 0.0,
+    contrast_merge_thresh: 28.0,
     shadow_lift: 0.25,
   },
   portrait: {

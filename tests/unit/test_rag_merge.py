@@ -156,3 +156,45 @@ def test_contrast_merge_gate_protects_high_contrast_feature_and_cleans_low_contr
     assert region_colors[int(segmented[12, 12])] == 1  # dark eye preserved
     assert region_colors[int(segmented[12, 42])] == 0  # low-contrast artifact merged into skin
     assert region_colors[int(segmented[45, 45])] == 0  # tiny 4px noise merged into skin
+
+
+@pytest.mark.unit
+def test_repetitive_confetti_damping_merges_dots_keeps_unique_eyes():
+    # 1=blue dress, 2=white polka dots, 3=skin, 4=dark eyes
+    colors = np.array(
+        [
+            [80.0, 145.0, 70.0],
+            [245.0, 128.0, 128.0],
+            [195.0, 140.0, 148.0],
+            [25.0, 128.0, 128.0],
+        ],
+        dtype=np.float32,
+    )
+    mat = np.ones((120, 240), dtype=np.int32)
+    mat[:, 120:] = 3  # Right half = skin
+
+    # Left half: 10 repetitive 5x6 (30px) white polka dots on blue dress (< 0.65 * 100 = 65px)
+    for idx in range(10):
+        r = 10 + (idx // 5) * 40
+        c = 10 + (idx % 5) * 20
+        mat[r : r + 5, c : c + 6] = 2
+
+    # Right half: 2 unique 5x6 (30px) dark eyes on skin (rep_count=2 < 6 -> preserved!)
+    mat[40:45, 150:156] = 4
+    mat[40:45, 180:186] = 4
+
+    seg = RegionSegmenter(
+        use_ciede2000=True,
+        use_thin_cleanup=False,
+        smoothing_kernel_size=1,
+        min_region_size=100,
+        contrast_merge_thresh=22.0,
+    )
+    dist_mat = seg._compute_color_distance_matrix(colors)
+    segmented, region_colors = seg._get_regions_pbnify(mat, color_dist_matrix=dist_mat)
+
+    # All 10 repetitive white dots merged into blue dress
+    assert not any(c == 1 for c in region_colors.values())
+    # Both unique dark eyes preserved
+    assert region_colors[int(segmented[42, 152])] == 3
+    assert region_colors[int(segmented[42, 182])] == 3

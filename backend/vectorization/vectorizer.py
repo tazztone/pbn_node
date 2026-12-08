@@ -408,7 +408,7 @@ class Vectorizer:
             if (
                 poly_ok is not None
                 and poly_ok.is_valid
-                and poly_ok.area > 0
+                and poly_ok.area >= 4.0
                 and (orig_poly.area < 25.0 or poly_ok.area >= 0.25 * orig_poly.area)
             ):
                 reconstructed[rid] = poly_ok

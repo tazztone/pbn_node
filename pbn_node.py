@@ -55,7 +55,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "auto_saliency": False,
         "smoothing_kernel_size": 9,
         "use_bilateral": True,
-        "contrast_merge_thresh": 0.0,
+        "contrast_merge_thresh": 28.0,
         "shadow_lift": 0.25,
     },
     "portrait": {
