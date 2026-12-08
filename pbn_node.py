@@ -39,6 +39,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "smoothing_kernel_size": 9,
         "use_bilateral": True,
         "contrast_merge_thresh": 0.0,
+        "shadow_lift": 0.25,
     },
     "balanced": {
         "use_ciede2000": True,
@@ -55,6 +56,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "smoothing_kernel_size": 9,
         "use_bilateral": True,
         "contrast_merge_thresh": 0.0,
+        "shadow_lift": 0.25,
     },
     "portrait": {
         "use_ciede2000": True,
@@ -71,6 +73,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "smoothing_kernel_size": 7,
         "use_bilateral": True,
         "contrast_merge_thresh": 25.0,
+        "shadow_lift": 0.25,
     },
     "flat_art": {
         "use_ciede2000": True,
@@ -80,13 +83,14 @@ PRESETS: dict[str, dict[str, Any]] = {
         "min_region_width": 3,
         "use_shared_borders": True,
         "label_mode": "polylabel",
-        "use_bezier_smooth": False,
+        "use_bezier_smooth": True,
         "use_auto_albedo": False,
         "auto_preprocess": False,
         "auto_saliency": False,
         "smoothing_kernel_size": 1,
         "use_bilateral": False,
         "contrast_merge_thresh": 22.0,
+        "shadow_lift": 0.25,
     },
     "landscape": {
         "use_ciede2000": True,
@@ -103,6 +107,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "smoothing_kernel_size": 11,
         "use_bilateral": True,
         "contrast_merge_thresh": 0.0,
+        "shadow_lift": 0.25,
     },
 }
 
@@ -972,7 +977,7 @@ class PaintByNumberNode(io.ComfyNode):
             source_thumb_bgr = cv2.resize(img_bgr, (thumb_w, thumb_h), interpolation=cv2.INTER_AREA)
         else:
             source_thumb_bgr = img_bgr.copy()
-        input_flatness = Preprocessor.estimate_flatness(source_thumb_bgr)
+        input_flatness = Preprocessor.estimate_flatness(img_bgr)
         raw_barrier = getattr(processor, "last_barrier_map", None)
         barrier_map = raw_barrier if isinstance(raw_barrier, np.ndarray) else None
         frame_data = PBNFrameData(

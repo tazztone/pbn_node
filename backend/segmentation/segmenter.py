@@ -365,6 +365,79 @@ class RegionSegmenter:
 
         return closest_ids.reshape(h, w).astype(np.int32)
 
+    def _clean_aa_fringes(
+        self,
+        mat: np.ndarray,
+        color_dist_matrix: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """
+        Remove 1px anti-aliasing transition crust along borders between flat regions
+        and isolated single-pixel specks, while preserving genuine high-contrast strokes.
+        """
+        h, w = mat.shape
+        if h < 3 or w < 3 or color_dist_matrix is None:
+            return mat
+
+        n_c = color_dist_matrix.shape[0]
+        if n_c <= 2:
+            return mat
+
+        cleaned = mat.copy()
+        c = cleaned[1:-1, 1:-1]
+        l_nb = cleaned[1:-1, :-2]
+        r_nb = cleaned[1:-1, 2:]
+        t_nb = cleaned[:-2, 1:-1]
+        b_nb = cleaned[2:, 1:-1]
+
+        valid_c = (c > 0) & (c < n_c)
+        if self.edge_weight_map is not None and self.lineart_strength > 0.0:
+            veto_t = max(0.2, 0.9 - self.lineart_strength * 0.8)
+            valid_c = valid_c & (self.edge_weight_map[1:-1, 1:-1] <= veto_t)
+
+        # 1. Isolated 1px salt-and-pepper specks (>= 3 of 4 orthogonal neighbors match)
+        lr_eq = (l_nb == r_nb) & (l_nb != c) & (l_nb > 0) & (l_nb < n_c)
+        tb_eq = (t_nb == b_nb) & (t_nb != c) & (t_nb > 0) & (t_nb < n_c)
+        iso_h = valid_c & lr_eq & ((t_nb == l_nb) | (b_nb == l_nb))
+        iso_v = valid_c & tb_eq & ((l_nb == t_nb) | (r_nb == t_nb))
+        out_c = c.copy()
+        out_c[iso_h] = l_nb[iso_h]
+        out_c[iso_v] = t_nb[iso_v]
+
+        # 2. Horizontal 1px AA blend between distinct left and right regions
+        c_clip = np.clip(out_c, 0, n_c - 1)
+        l_clip = np.clip(l_nb, 0, n_c - 1)
+        r_clip = np.clip(r_nb, 0, n_c - 1)
+        h_cand = valid_c & (l_nb != out_c) & (r_nb != out_c) & (l_nb != r_nb) & (l_nb > 0) & (r_nb > 0)
+        if np.any(h_cand):
+            dlc = color_dist_matrix[l_clip[h_cand], c_clip[h_cand]]
+            dcr = color_dist_matrix[c_clip[h_cand], r_clip[h_cand]]
+            dlr = color_dist_matrix[l_clip[h_cand], r_clip[h_cand]]
+            is_blend = (dlc + dcr) <= (1.25 * dlr + 3.0)
+            if np.any(is_blend):
+                ys, xs = np.where(h_cand)
+                ys_b, xs_b = ys[is_blend], xs[is_blend]
+                pick_l = dlc[is_blend] <= dcr[is_blend]
+                out_c[ys_b, xs_b] = np.where(pick_l, l_nb[ys_b, xs_b], r_nb[ys_b, xs_b])
+
+        # 3. Vertical 1px AA blend between distinct top and bottom regions
+        c_clip = np.clip(out_c, 0, n_c - 1)
+        t_clip = np.clip(t_nb, 0, n_c - 1)
+        b_clip = np.clip(b_nb, 0, n_c - 1)
+        v_cand = valid_c & (t_nb != out_c) & (b_nb != out_c) & (t_nb != b_nb) & (t_nb > 0) & (b_nb > 0)
+        if np.any(v_cand):
+            dtc = color_dist_matrix[t_clip[v_cand], c_clip[v_cand]]
+            dcb = color_dist_matrix[c_clip[v_cand], b_clip[v_cand]]
+            dtb = color_dist_matrix[t_clip[v_cand], b_clip[v_cand]]
+            is_blend = (dtc + dcb) <= (1.25 * dtb + 3.0)
+            if np.any(is_blend):
+                ys, xs = np.where(v_cand)
+                ys_b, xs_b = ys[is_blend], xs[is_blend]
+                pick_t = dtc[is_blend] <= dcb[is_blend]
+                out_c[ys_b, xs_b] = np.where(pick_t, t_nb[ys_b, xs_b], b_nb[ys_b, xs_b])
+
+        cleaned[1:-1, 1:-1] = out_c
+        return cleaned
+
     def _smooth_plane_block(
         self,
         mat: np.ndarray,
@@ -1188,6 +1261,7 @@ class RegionSegmenter:
         else:
             color_ids = self._create_color_id_matrix(quantized, colors)
         color_dist_matrix = self._compute_color_distance_matrix(colors)
+        color_ids = self._clean_aa_fringes(color_ids, color_dist_matrix=color_dist_matrix)
         smoothed = self._smooth_pbnify_vectorized(color_ids)
         if self.use_thin_cleanup and self.min_region_width > 1:
             smoothed = self._thin_region_cleanup(smoothed, self.min_region_width, color_dist_matrix=color_dist_matrix)

@@ -161,3 +161,27 @@ def test_regions_to_matrix_fills_seams_and_extract_polygons_filters_tiny_split_c
     # Only the primary region 2 is kept; the 4px² secondary crumb is dropped
     assert 2 in regions
     assert len(regions) == 2
+
+
+@pytest.mark.unit
+def test_clean_aa_fringes_removes_blend_crust_keeps_dark_eyebrow():
+    # 3 colors: 1=light skin (L=210), 2=mid blend (L=145), 3=dark eyebrow (L=30)
+    colors = np.array([[210, 128, 128], [145, 128, 128], [30, 128, 128]], dtype=np.float32)
+    seg = RegionSegmenter(use_ciede2000=True)
+    dist_mat = seg._compute_color_distance_matrix(colors)
+
+    mat = np.ones((32, 32), dtype=np.int32)
+    # Right half is mid-dark? Let's make left=skin(1), right=dark(3), 1px AA blend(2) at col 16
+    mat[:, 17:] = 3
+    mat[:, 16] = 2
+    # Add a 2px-tall, 8px-wide dark eyebrow (3) inside skin (1) at rows 8:10, cols 4:12
+    mat[8:10, 4:12] = 3
+    # Add a 1px dark stroke (3) inside skin (1) at row 4, cols 4:12 (high contrast extremum, NOT a blend!)
+    mat[4, 4:12] = 3
+
+    cleaned = seg._clean_aa_fringes(mat, color_dist_matrix=dist_mat)
+    # 1px AA blend column 16 should be absorbed into left or right
+    assert not np.any(cleaned[1:-1, 16] == 2)
+    # 2px eyebrow and interior of 1px dark extremum stroke inside skin are NOT blends -> preserved!
+    assert np.all(cleaned[8:10, 4:12] == 3)
+    assert np.all(cleaned[4, 5:11] == 3)

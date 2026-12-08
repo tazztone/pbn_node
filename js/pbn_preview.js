@@ -24,6 +24,7 @@ const PBN_PRESETS = {
     smoothing_kernel_size: 9,
     use_bilateral: true,
     contrast_merge_thresh: 0.0,
+    shadow_lift: 0.25,
   },
   balanced: {
     use_ciede2000: true,
@@ -40,6 +41,7 @@ const PBN_PRESETS = {
     smoothing_kernel_size: 9,
     use_bilateral: true,
     contrast_merge_thresh: 0.0,
+    shadow_lift: 0.25,
   },
   portrait: {
     use_ciede2000: true,
@@ -56,6 +58,7 @@ const PBN_PRESETS = {
     smoothing_kernel_size: 7,
     use_bilateral: true,
     contrast_merge_thresh: 25.0,
+    shadow_lift: 0.25,
   },
   flat_art: {
     use_ciede2000: true,
@@ -65,13 +68,14 @@ const PBN_PRESETS = {
     min_region_width: 3,
     use_shared_borders: true,
     label_mode: "polylabel",
-    use_bezier_smooth: false,
+    use_bezier_smooth: true,
     use_auto_albedo: false,
     auto_preprocess: false,
     auto_saliency: false,
     smoothing_kernel_size: 1,
     use_bilateral: false,
     contrast_merge_thresh: 22.0,
+    shadow_lift: 0.25,
   },
   landscape: {
     use_ciede2000: true,
@@ -88,6 +92,7 @@ const PBN_PRESETS = {
     smoothing_kernel_size: 11,
     use_bilateral: true,
     contrast_merge_thresh: 0.0,
+    shadow_lift: 0.25,
   },
 };
 

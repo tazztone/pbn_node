@@ -141,7 +141,7 @@ class SVGGenerator:
                     if canonical_coords not in drawn_borders:
                         drawn_borders.add(canonical_coords)
                         if use_quadratic_curves:
-                            path_data = self._linestring_to_quadratic_path(border)
+                            path_data = self._linestring_to_quadratic_path(border, pinned_vertices)
                         else:
                             path_data = self._linestring_to_path(border)
                         if path_data:
@@ -178,7 +178,7 @@ class SVGGenerator:
                         if canonical not in drawn_colored:
                             drawn_colored.add(canonical)
                             if use_quadratic_curves:
-                                path_data = self._linestring_to_quadratic_path(border)
+                                path_data = self._linestring_to_quadratic_path(border, pinned_vertices)
                             else:
                                 path_data = self._linestring_to_path(border)
                             if path_data:
@@ -474,8 +474,12 @@ class SVGGenerator:
         parts.append(" Z")
         return "".join(parts)
 
-    def _linestring_to_quadratic_path(self, line) -> str:
-        """Convert Shapely LineString to an exact quadratic B-spline SVG path."""
+    def _linestring_to_quadratic_path(
+        self,
+        line,
+        pinned_vertices: set[tuple[float, float]] | None = None,
+    ) -> str:
+        """Convert Shapely LineString to an exact quadratic B-spline SVG path, respecting pinned corners."""
         raw = [(float(c[0]), float(c[1])) for c in line.coords]
         if len(raw) < 3:
             return self._linestring_to_path(line)
@@ -484,9 +488,32 @@ class SVGGenerator:
             and math.isclose(raw[0][0], raw[-1][0], abs_tol=1e-6)
             and math.isclose(raw[0][1], raw[-1][1], abs_tol=1e-6)
         )
+        pinned = pinned_vertices or set()
         if is_closed:
-            return self._closed_loop_quadratic_commands(raw[:-1])
-        return self._open_chain_quadratic_commands(raw, include_move=True)
+            pts = raw[:-1]
+            pinned_idx = [i for i, p in enumerate(pts) if (round(p[0], 3), round(p[1], 3)) in pinned]
+            if not pinned_idx:
+                return self._closed_loop_quadratic_commands(pts)
+            prec = self.coordinate_precision
+            p0 = pinned_idx[0]
+            rot = pts[p0:] + pts[:p0]
+            n = len(pts)
+            rot_pinned = [0] + [idx - p0 for idx in pinned_idx[1:]] + [n]
+            parts = [f"M {rot[0][0]:.{prec}f},{rot[0][1]:.{prec}f}"]
+            for a, b in zip(rot_pinned[:-1], rot_pinned[1:], strict=True):
+                sub = [rot[k % n] for k in range(a, b + 1)]
+                parts.append(self._open_chain_quadratic_commands(sub, include_move=False))
+            parts.append(" Z")
+            return "".join(parts)
+
+        interior_pins = [i for i in range(1, len(raw) - 1) if (round(raw[i][0], 3), round(raw[i][1], 3)) in pinned]
+        if not interior_pins:
+            return self._open_chain_quadratic_commands(raw, include_move=True)
+        bounds = [0] + interior_pins + [len(raw) - 1]
+        parts = []
+        for idx_b, (a, b) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+            parts.append(self._open_chain_quadratic_commands(raw[a : b + 1], include_move=(idx_b == 0)))
+        return "".join(parts)
 
     def _ring_to_quadratic_path(
         self,

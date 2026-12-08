@@ -83,24 +83,49 @@ class Preprocessor:
     def estimate_flatness(image: np.ndarray) -> float:
         """
         Estimate how flat / pre-stylized an image is in [0.0, 1.0].
-        Flat illustrations / AI gouache score ~0.7+; raw photos score ~0.1-0.4.
+        Measures 4x4 tile-median interior 5x5 LAB std (excluding step edges) at <= 1024 px.
+        Flat illustrations / AI gouache score ~0.62+; photos score ~0.0-0.45.
         """
         h, w = image.shape[:2]
         max_dim = max(h, w)
-        if max_dim > 512:
-            scale = 512.0 / max_dim
-            small = cv2.resize(image, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        if max_dim > 1024:
+            scale = 1024.0 / max_dim
+            new_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+            im = cv2.resize(image, new_size, interpolation=cv2.INTER_AREA)
         else:
-            small = image
+            im = image
+        if im.shape[0] < 5 or im.shape[1] < 5:
+            return 1.0
 
-        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
-        max_grad = np.zeros(lab.shape[:2], dtype=np.float32)
+        lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
+        dx = np.max(np.abs(lab[:, 1:] - lab[:, :-1]), axis=2)
+        dy = np.max(np.abs(lab[1:, :] - lab[:-1, :]), axis=2)
+        d_max = np.maximum(dx[:-1, :], dy[:, :-1])
+        edge = (d_max >= 12.0).astype(np.uint8)
+        interior = cv2.dilate(edge, np.ones((3, 3), np.uint8)) == 0
+
+        stds = []
         for c in range(3):
-            gx = cv2.Sobel(lab[:, :, c], cv2.CV_32F, 1, 0, ksize=3)
-            gy = cv2.Sobel(lab[:, :, c], cv2.CV_32F, 0, 1, ksize=3)
-            mag = np.sqrt(gx * gx + gy * gy)
-            max_grad = np.maximum(max_grad, mag)
-        return float(np.mean(max_grad < 12.0))
+            ch = lab[:-1, :-1, c]
+            m1 = cv2.boxFilter(ch, cv2.CV_32F, (5, 5))
+            m2 = cv2.boxFilter(ch * ch, cv2.CV_32F, (5, 5))
+            stds.append(np.sqrt(np.maximum(0.0, m2 - m1 * m1)))
+        max_std5 = np.maximum(stds[0], np.maximum(stds[1], stds[2]))
+
+        gh, gw = max_std5.shape
+        if gh < 64 or gw < 64:
+            return float(np.mean(max_std5[interior] < 1.2)) if np.any(interior) else 0.0
+
+        tile_scores: list[float] = []
+        for r in range(4):
+            for c in range(4):
+                sub_int = interior[r * gh // 4 : (r + 1) * gh // 4, c * gw // 4 : (c + 1) * gw // 4]
+                sub_std = max_std5[r * gh // 4 : (r + 1) * gh // 4, c * gw // 4 : (c + 1) * gw // 4]
+                if int(np.sum(sub_int)) >= 25:
+                    tile_scores.append(float(np.mean(sub_std[sub_int] < 1.2)))
+        if not tile_scores:
+            return 0.0
+        return float(np.median(tile_scores)) if len(tile_scores) >= 4 else float(np.mean(tile_scores))
 
     def preprocess(
         self,
@@ -138,9 +163,9 @@ class Preprocessor:
         # Apply bilateral filter (optionally adapted to image flatness)
         if auto_preprocess:
             flatness = self.estimate_flatness(image)
-            if flatness >= 0.72:
+            if flatness >= 0.60:
                 filtered = cv2.bilateralFilter(image, d=5, sigmaColor=25, sigmaSpace=25)
-            elif flatness >= 0.50:
+            elif flatness >= 0.42:
                 filtered = cv2.bilateralFilter(image, d=9, sigmaColor=55, sigmaSpace=55)
             else:
                 filtered = self.bilateral_filter(image, use_median=not preserve_edges)

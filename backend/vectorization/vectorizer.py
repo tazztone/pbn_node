@@ -267,27 +267,36 @@ class Vectorizer:
         return np.vstack([smoothed, smoothed[0:1]])
 
     @staticmethod
-    def chaikin_smooth_linestring(coords: np.ndarray, closed: bool, iterations: int = 2) -> np.ndarray:
-        """
-        Apply Chaikin corner-cutting to a polyline.
-        Open paths pin endpoints coords[0] and coords[-1] exactly so junctions never drift.
-        """
-        pts = np.asarray(coords, dtype=np.float64)
-        if closed:
-            if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
-                pts = pts[:-1]
-            if len(pts) < 3:
-                return coords
-            for _ in range(iterations):
-                nxt = np.roll(pts, -1, axis=0)
-                q = 0.75 * pts + 0.25 * nxt
-                r = 0.25 * pts + 0.75 * nxt
-                out = np.empty((len(pts) * 2, 2), dtype=np.float64)
-                out[0::2] = q
-                out[1::2] = r
-                pts = out
-            return np.vstack([pts, pts[0:1]])
+    def _find_sharp_corners(
+        pts: np.ndarray,
+        closed: bool,
+        angle_deg: float = 60.0,
+        min_seg_len: float = 3.0,
+    ) -> set[int]:
+        """Detect indices of genuine sharp corners (turning angle > angle_deg on segments >= min_seg_len)."""
+        n = len(pts)
+        if n < 3:
+            return set()
+        cos_thresh = float(np.cos(np.radians(angle_deg)))
+        start = 0 if closed else 1
+        end = n if closed else n - 1
+        corners: set[int] = set()
+        for i in range(start, end):
+            p_prev = pts[(i - 1) % n]
+            p_curr = pts[i]
+            p_next = pts[(i + 1) % n]
+            v1 = p_curr - p_prev
+            v2 = p_next - p_curr
+            l1 = float(np.hypot(v1[0], v1[1]))
+            l2 = float(np.hypot(v2[0], v2[1]))
+            if l1 >= min_seg_len and l2 >= min_seg_len:
+                cos_theta = float((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2))
+                if cos_theta < cos_thresh:
+                    corners.add(i)
+        return corners
 
+    @staticmethod
+    def _chaikin_open(pts: np.ndarray, iterations: int) -> np.ndarray:
         if len(pts) < 3:
             return pts
         for _ in range(iterations):
@@ -300,6 +309,60 @@ class Vectorizer:
             out[-1] = pts[-1]
             pts = out
         return pts
+
+    @staticmethod
+    def chaikin_smooth_linestring(
+        coords: np.ndarray,
+        closed: bool,
+        iterations: int = 2,
+        pin_indices: set[int] | None = None,
+    ) -> np.ndarray:
+        """
+        Apply Chaikin corner-cutting to a polyline.
+        Open paths pin endpoints coords[0] and coords[-1] exactly so junctions never drift.
+        Optional pin_indices preserves sharp corners at those vertex indices.
+        """
+        pts = np.asarray(coords, dtype=np.float64)
+        if closed:
+            if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
+                pts = pts[:-1]
+            n = len(pts)
+            if n < 3:
+                return coords
+            pins = sorted(i for i in (pin_indices or set()) if 0 <= i < n)
+            if pins:
+                p0 = pins[0]
+                rot = np.vstack([pts[p0:], pts[:p0]])
+                rot_pins = [0] + [idx - p0 for idx in pins[1:]] + [n]
+                segs: list[np.ndarray] = []
+                for a, b in zip(rot_pins[:-1], rot_pins[1:], strict=True):
+                    sub = np.array([rot[k % n] for k in range(a, b + 1)], dtype=np.float64)
+                    sm = Vectorizer._chaikin_open(sub, iterations)
+                    segs.append(sm[:-1] if segs or b < rot_pins[-1] else sm)
+                out = np.vstack(segs) if segs else pts
+                return np.vstack([out, out[0:1]])
+            for _ in range(iterations):
+                nxt = np.roll(pts, -1, axis=0)
+                q = 0.75 * pts + 0.25 * nxt
+                r = 0.25 * pts + 0.75 * nxt
+                out = np.empty((len(pts) * 2, 2), dtype=np.float64)
+                out[0::2] = q
+                out[1::2] = r
+                pts = out
+            return np.vstack([pts, pts[0:1]])
+
+        n = len(pts)
+        if n < 3:
+            return pts
+        pins = sorted(i for i in (pin_indices or set()) if 0 < i < n - 1)
+        if pins:
+            bounds = [0] + pins + [n - 1]
+            segs = []
+            for idx_b, (a, b) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+                sm = Vectorizer._chaikin_open(pts[a : b + 1], iterations)
+                segs.append(sm if idx_b == 0 else sm[1:])
+            return np.vstack(segs)
+        return Vectorizer._chaikin_open(pts, iterations)
 
     @staticmethod
     def _reconstruct_partition(
@@ -411,7 +474,13 @@ class Vectorizer:
                         pinned_vertices.add((round(float(s_pts[-1, 0]), 3), round(float(s_pts[-1, 1]), 3)))
 
                     if smooth and ((is_closed and len(s_pts) >= 4) or (not is_closed and len(s_pts) >= 3)):
-                        smooth_pts = self.chaikin_smooth_linestring(s_pts, closed=is_closed, iterations=1)
+                        base_pts = s_pts[:-1] if is_closed else s_pts
+                        corner_pins = self._find_sharp_corners(base_pts, closed=is_closed)
+                        for ci in corner_pins:
+                            pinned_vertices.add((round(float(base_pts[ci, 0]), 3), round(float(base_pts[ci, 1]), 3)))
+                        smooth_pts = self.chaikin_smooth_linestring(
+                            s_pts, closed=is_closed, iterations=1, pin_indices=corner_pins
+                        )
                         cached = LineString(smooth_pts)
                     else:
                         cached = ctrl_cached

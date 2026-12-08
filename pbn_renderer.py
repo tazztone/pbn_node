@@ -54,11 +54,12 @@ class PBNRenderer:
         is_outline_mode = mode in ("outline", "print_svg")
 
         # Create blank image
+        ss = 2 if (is_colored and max(width, height) <= 2048) else 1
         if is_colored:
-            canvas = np.zeros((height, width, 3), dtype=np.uint8)
+            fill_canvas = np.zeros((height * ss, width * ss, 3), dtype=np.uint8)
         else:
             # Both "outline" and "print_svg" have white backgrounds
-            canvas = np.ones((height, width, 3), dtype=np.uint8) * 255
+            fill_canvas = np.ones((height, width, 3), dtype=np.uint8) * 255
 
         scale_x = width / float(source_width) if (source_width is not None and source_width > 0) else 1.0
         scale_y = height / float(source_height) if (source_height is not None and source_height > 0) else 1.0
@@ -70,7 +71,7 @@ class PBNRenderer:
         shared_border_thickness = max(2, int(round(2.0 * scale_avg)))
 
         self._fill_regions(
-            canvas,
+            fill_canvas,
             regions,
             palette,
             is_colored,
@@ -81,11 +82,27 @@ class PBNRenderer:
             use_shared_borders,
             line_bgr=line_bgr,
             line_thickness=line_thickness,
-            scale_x=scale_x,
-            scale_y=scale_y,
+            scale_x=scale_x * ss,
+            scale_y=scale_y * ss,
             shared_border_thickness=shared_border_thickness,
-            colored_outline_opacity=colored_outline_opacity,
+            colored_outline_opacity=0.0,
         )
+
+        if ss > 1:
+            canvas = cv2.resize(fill_canvas, (width, height), interpolation=cv2.INTER_AREA)
+        else:
+            canvas = fill_canvas
+
+        if is_colored and colored_outline_opacity > 0.0:
+            self._draw_colored_outlines(
+                canvas,
+                regions,
+                shared_borders,
+                use_shared_borders,
+                scale_x=scale_x,
+                scale_y=scale_y,
+                colored_outline_opacity=colored_outline_opacity,
+            )
 
         if draw_labels:
             self._draw_labels(
@@ -156,11 +173,6 @@ class PBNRenderer:
                     cv2.polylines(canvas, [hole_pts], True, line_bgr, line_thickness)
             elif is_colored:
                 cv2.polylines(canvas, [points], True, color, 1)
-                if use_shared_borders and shared_borders and region_id in shared_borders:
-                    # Draw shared borders with the region color to fill raster gaps
-                    for border in shared_borders[region_id]:
-                        border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
-                        cv2.polylines(canvas, [border_pts], False, color, shared_border_thickness)
 
         # 2b. Draw deduplicated shared borders + outer frame as black lines in print_svg mode
         if use_print_shared and shared_borders:
@@ -179,31 +191,53 @@ class PBNRenderer:
 
         # 2c. Optional subtle region outlines in colored mode
         if is_colored and colored_outline_opacity > 0.0:
-            overlay = canvas.copy()
-            outline_thickness = max(1, int(round(0.5 * (scale_x + scale_y))))
-            if use_shared_borders and shared_borders:
-                alpha = float(colored_outline_opacity)
-                drawn_colored: set[tuple] = set()
-                for borders in shared_borders.values():
-                    for border in borders:
-                        coords = tuple(border.coords)
-                        rev = tuple(reversed(coords))
-                        canonical = coords if coords <= rev else rev
-                        if canonical not in drawn_colored:
-                            drawn_colored.add(canonical)
-                            border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
-                            cv2.polylines(overlay, [border_pts], False, (0, 0, 0), outline_thickness, cv2.LINE_AA)
-            else:
-                alpha = float(colored_outline_opacity) * 0.5
-                for _rid, polygon in sorted_regions:
-                    if polygon.is_empty:
-                        continue
-                    pts = self._coords_to_int(polygon.exterior.coords, scale_x, scale_y)
-                    cv2.polylines(overlay, [pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
-                    for interior in polygon.interiors:
-                        hole_pts = self._coords_to_int(interior.coords, scale_x, scale_y)
-                        cv2.polylines(overlay, [hole_pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
-            cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
+            self._draw_colored_outlines(
+                canvas,
+                regions,
+                shared_borders,
+                use_shared_borders,
+                scale_x=scale_x,
+                scale_y=scale_y,
+                colored_outline_opacity=colored_outline_opacity,
+            )
+
+    def _draw_colored_outlines(
+        self,
+        canvas: np.ndarray,
+        regions: dict[int, Polygon],
+        shared_borders: dict[int, list[LineString]] | None,
+        use_shared_borders: bool,
+        scale_x: float = 1.0,
+        scale_y: float = 1.0,
+        colored_outline_opacity: float = 0.0,
+    ) -> None:
+        """Draw subtle semi-transparent region outlines in colored mode."""
+        sorted_regions = sorted(regions.items(), key=lambda item: item[1].area, reverse=True)
+        overlay = canvas.copy()
+        outline_thickness = max(1, int(round(0.5 * (scale_x + scale_y))))
+        if use_shared_borders and shared_borders:
+            alpha = float(colored_outline_opacity)
+            drawn_colored: set[tuple] = set()
+            for borders in shared_borders.values():
+                for border in borders:
+                    coords = tuple(border.coords)
+                    rev = tuple(reversed(coords))
+                    canonical = coords if coords <= rev else rev
+                    if canonical not in drawn_colored:
+                        drawn_colored.add(canonical)
+                        border_pts = self._coords_to_int(border.coords, scale_x, scale_y)
+                        cv2.polylines(overlay, [border_pts], False, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+        else:
+            alpha = float(colored_outline_opacity) * 0.5
+            for _rid, polygon in sorted_regions:
+                if polygon.is_empty:
+                    continue
+                pts = self._coords_to_int(polygon.exterior.coords, scale_x, scale_y)
+                cv2.polylines(overlay, [pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+                for interior in polygon.interiors:
+                    hole_pts = self._coords_to_int(interior.coords, scale_x, scale_y)
+                    cv2.polylines(overlay, [hole_pts], True, (0, 0, 0), outline_thickness, cv2.LINE_AA)
+        cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
 
     def _draw_labels(
         self,

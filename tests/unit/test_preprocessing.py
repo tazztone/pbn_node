@@ -94,3 +94,24 @@ def test_bilateral_filter_suppresses_polka_dot_speckles_keeps_step_edge():
     # Sharp step edge stays intact away from boundary
     assert np.allclose(filtered[32, 10], [210, 120, 40], atol=5)
     assert np.allclose(filtered[32, 50], [40, 180, 220], atol=5)
+
+
+def test_estimate_flatness_separates_flat_art_from_photos():
+    import pathlib
+
+    ex_dir = pathlib.Path(__file__).resolve().parents[2] / "example_inputs"
+    cake_flat = ex_dir / "cake-flat.png"
+    boat = ex_dir / "boat.webp"
+    cake_photo = ex_dir / "cake.jpg"
+    cake_paint = ex_dir / "cake-painterly.png"
+    if not cake_flat.exists():
+        pytest.skip("example_inputs not present")
+
+    assert Preprocessor.estimate_flatness(cv2.imread(str(cake_flat))) >= 0.62
+    if boat.exists():
+        f_boat = Preprocessor.estimate_flatness(cv2.imread(str(boat)))
+        assert 0.35 <= f_boat < 0.62
+    if cake_photo.exists():
+        assert Preprocessor.estimate_flatness(cv2.imread(str(cake_photo))) < 0.35
+    if cake_paint.exists():
+        assert Preprocessor.estimate_flatness(cv2.imread(str(cake_paint))) < 0.35

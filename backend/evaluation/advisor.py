@@ -238,7 +238,7 @@ def evaluate_metrics(
 
     # === Stage A: Preset / Input-Style Alignment (Priority 100) ===
     if metrics.input_flatness is not None:
-        if metrics.input_flatness >= 0.72 and (p.use_bilateral or p.smoothing_kernel_size > 3):
+        if metrics.input_flatness >= 0.62 and (p.use_bilateral or p.smoothing_kernel_size > 3):
             preset_override = True
             issues.append(
                 DiagnosticIssue(
@@ -246,14 +246,14 @@ def evaluate_metrics(
                     code="FLAT_ART_MISMATCH",
                     title="Flat art processed with photo smoothing",
                     detail=(
-                        f"Input flatness is {metrics.input_flatness:.2f} (>=0.72), "
+                        f"Input flatness is {metrics.input_flatness:.2f} (>=0.62), "
                         "but bilateral blur or majority smoothing is enabled."
                     ),
                     param_tweaks={"preset": "flat_art"},
                     priority=100,
                 )
             )
-        elif metrics.input_flatness < 0.40 and (
+        elif metrics.input_flatness < 0.35 and (
             p.preset == "flat_art" or (not p.use_bilateral and p.smoothing_kernel_size <= 3)
         ):
             preset_override = True
@@ -263,7 +263,7 @@ def evaluate_metrics(
                     code="PHOTO_UNDER_SMOOTHED",
                     title="High-detail image processed without smoothing",
                     detail=(
-                        f"Input flatness is {metrics.input_flatness:.2f} (<0.40), "
+                        f"Input flatness is {metrics.input_flatness:.2f} (<0.35), "
                         "which fragments without bilateral + majority smoothing."
                     ),
                     param_tweaks={"preset": "balanced"},

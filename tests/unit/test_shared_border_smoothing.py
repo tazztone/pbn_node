@@ -145,3 +145,14 @@ def test_pipeline_quadratic_svg_reduces_size_and_preserves_coverage():
         use_quadratic_curves=False,
     )
     assert len(res_quad.svg_content) < len(chaikin2_svg) * 0.80
+
+
+@pytest.mark.unit
+def test_sharp_corner_pinning_preserves_90_deg_corner():
+    pts = np.array([[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]], dtype=np.float64)
+    pins = Vectorizer._find_sharp_corners(pts, closed=True, angle_deg=60.0, min_seg_len=3.0)
+    assert pins == {0, 1, 2, 3}
+    smoothed = Vectorizer.chaikin_smooth_linestring(pts, closed=True, iterations=1, pin_indices=pins)
+    # Every 90-degree corner remains in the smoothed closed ring
+    for pt in pts:
+        assert any(np.allclose(pt, s, atol=1e-6) for s in smoothed)

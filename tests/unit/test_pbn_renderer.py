@@ -249,3 +249,31 @@ class TestPBNRenderer:
         # Anchor dot at (10, 30) and leader line pixels should be drawn dark on white outline canvas
         assert int(canvas[30, 10, 0]) < 128
         assert int(canvas[30, 20, 0]) < 128
+
+    def test_colored_mode_does_not_bloat_thin_dark_bar(self, renderer):
+        palette = ColorPalette(
+            colors=np.array([[220, 128, 128], [20, 128, 128]], dtype=np.float32),
+            hex_colors=["#f0e0d0", "#101010"],
+            color_count=2,
+        )
+        regions = {
+            1: Polygon([(0, 0), (40, 0), (40, 40), (0, 40)]),
+            2: Polygon([(10, 18), (30, 18), (30, 21), (10, 21)]),  # 3px-tall dark bar
+        }
+        labels = LabelData(positions={}, font_sizes={}, skipped_regions=set())
+        canvas = renderer.render(
+            regions,
+            labels,
+            palette,
+            40,
+            40,
+            mode="colored",
+            region_colors={1: 0, 2: 1},
+            use_shared_borders=True,
+            draw_labels=False,
+        )
+        # Rows 16 and 23 (2px outside the 3px bar) must remain light background, not bloated dark!
+        assert int(canvas[16, 20, 0]) > 180
+        assert int(canvas[23, 20, 0]) > 180
+        # Center of 3px bar at row 19 must be dark
+        assert int(canvas[19, 20, 0]) < 40
