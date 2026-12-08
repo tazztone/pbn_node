@@ -75,24 +75,31 @@ Inputs: `pbn_data`, `strictness` (`lenient`/`balanced`/`print_ready`), `overlay_
 
 ### PBNPromptNode
 
-Generates lineless flat-illustration `PROMPT` / `NEGATIVE_PROMPT` (`no_outlines=True` keeps
-ink lines/text/numbers out of quantization). Styles, detail levels, `color_palette`, and
-`background` controls: see `pbn_prompt_node.py`. Color count is deliberately **not**
-prompted (image models can't count bins; K-means enforces `num_colors`); instead
-`color_palette` (hue/tint family) and `detail_level` (tonal steps per hue) cluster colors
-so K-means yields fewer, cleaner pots.
+Generates always-lineless flat-illustration `PROMPT` / `NEGATIVE_PROMPT` (keeps ink
+lines/text/numbers out of quantization). Inputs are orthogonal axes, each owning one concern:
+`subject` (feature preservation), `style` (medium/edges), `detail_level` (shape size +
+qualitative tonal stepping), `color_palette` (hue family), `background`, `dialect`, plus
+optional `subject_focus`, `custom_palette`, `extra_instructions`. Clause text lives in uniform
+`Clause(edit, natural, tags)` tables in `pbn_prompt_node.py`; lighting and the lineless finish are
+stated once. Color count is deliberately **not** prompted (image models can't count bins;
+K-means enforces `num_colors`); tight hue families and tonal stepping cluster colors so
+K-means yields fewer, cleaner pots. `custom_palette` reuses `parse_custom_palette`
+(`backend/utils/color.py`): paint names (or coarse hex color names) steer the editor and
+override `color_palette`.
 
 | Dialect | Target | Shape |
 |---|---|---|
 | `edit_instruction` | Flux Kontext, Qwen-Image-Edit, API editors | Imperative sentences; exclusions in prose. |
 | `diffusion_img2img` | SDXL/SD1.5 + ControlNet | Comma tags, affirmative only; exclusions in `NEGATIVE_PROMPT`. |
-| `flux_natural` | Flux.1 Dev img2img | Descriptive prose, no edit verbs; negatives folded into prose. |
+| `flux_natural` | Flux.1 Dev img2img | Descriptive prose, no edit verbs, strictly positive framing (naming outlines/text/numbers makes T5/CLIP draw them). |
 
-`build_prompt()` is the single source of truth. `background` is the last input to keep
-saved `widgets_values` positions stable. Live preview: `js/pbn_preview.js` POSTs widget
-values to `/pbn/preview_prompt` (registered in `PBNExtension.on_load`, sanitized by
-`parse_preview_payload`); linked inputs resolve only on run, so `onExecuted` delivers the
-exact `pbn_prompt` payload (`has_intermediate_output=True`).
+`build_prompt()` is the single source of truth; leading verbs in `subject_focus` are
+normalized per dialect. Node and route share `_build_payload()` (normalized values).
+Live preview: `js/pbn_prompt_preview.js` POSTs all live widget values (no hardcoded name
+list) to `/pbn/preview_prompt` (registered once per server by `register_prompt_routes`,
+called from `PBNExtension.on_load`, sanitized by `parse_preview_payload`); linked inputs
+resolve only on run, so `onExecuted` delivers the exact `pbn_prompt` payload
+(`has_intermediate_output=True`). Positional `widgets_values` changed in the axis rework.
 
 ## Pipeline and data contracts
 
@@ -178,7 +185,7 @@ labels when `max_processing_size` downscaled). Raster and SVG evolve independent
   thread pool.
 - `js/pbn_preview.js`: inline SVG preview with clickable swatches (highlights
   `data-color-index`), "Copy to `custom_palette`", bidirectional preset sync (resets
-  `min_region_size` to `0` on non-`custom` preset), plus the eval card and prompt preview above.
+  `min_region_size` to `0` on non-`custom` preset), plus the eval card above. `js/pbn_prompt_preview.js` owns the prompt node preview.
 
 ## Repository layout
 
@@ -196,7 +203,8 @@ pbn_node/
 │   ├── evaluation/          # metrics, advisor, overlays
 │   ├── preprocessing/  quantization/  segmentation/
 │   ├── vectorization/  labeling/  svg_generation/  utils/
-├── js/pbn_preview.js        # Preview, eval card, prompt preview, preset sync
+├── js/pbn_preview.js        # SVG preview, eval card, preset sync
+├── js/pbn_prompt_preview.js # Prompt node live preview
 ├── example_inputs/
 └── tests/                   # conftest.py, mock_comfyui.py, run_tests.py, unit/, integration/, quality/
 ```
