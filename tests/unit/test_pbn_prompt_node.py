@@ -2,6 +2,9 @@
 
 import asyncio
 import inspect
+import itertools
+import json
+import os
 import re
 
 import pytest
@@ -10,198 +13,307 @@ from pbn_node import comfy_entrypoint
 from pbn_node.pbn_eval_node import PBNEvalNode
 from pbn_node.pbn_node import PaintByNumberNode
 from pbn_node.pbn_prompt_node import (
+    BACKGROUND_CLAUSES,
     BACKGROUNDS,
     COLOR_PALETTES,
+    DETAIL_CLAUSES,
     DETAIL_LEVELS,
     DIALECTS,
+    PALETTE_CLAUSES,
+    STYLE_CLAUSES,
     STYLES,
+    SUBJECT_CLAUSES,
+    SUBJECTS,
     PBNPromptNode,
     build_prompt,
     estimate_tokens,
     parse_preview_payload,
+    register_prompt_routes,
+    resolve_custom_palette_names,
 )
 
 NEGATION_RE = re.compile(r"\b(no|zero|without)\b", re.IGNORECASE)
+FLUX_LEAK_RE = re.compile(r"\b(no|zero|without|outlines?|text|numbers)\b", re.IGNORECASE)
+JS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "js"))
+
+INPUT_NAMES = [
+    "subject",
+    "style",
+    "detail_level",
+    "color_palette",
+    "background",
+    "dialect",
+    "subject_focus",
+    "custom_palette",
+    "extra_instructions",
+]
 
 
-class TestPBNPromptNode:
+class TestSchema:
     def test_schema_inputs_match_execute_and_registration(self):
         schema = PBNPromptNode.define_schema()
-        input_ids = {inp.name for inp in schema.inputs}
-        exec_params = set(inspect.signature(PBNPromptNode.execute).parameters.keys())
-        assert input_ids == exec_params
+        input_ids = [inp.name for inp in schema.inputs]
+        assert input_ids == INPUT_NAMES
+        assert set(input_ids) == set(inspect.signature(PBNPromptNode.execute).parameters)
         assert schema.node_id == "PBNPromptNode"
         assert not getattr(schema, "is_output_node", False)
 
         ext = asyncio.run(comfy_entrypoint())
         nodes = asyncio.run(ext.get_node_list())
-        assert PaintByNumberNode in nodes
-        assert PBNEvalNode in nodes
-        assert PBNPromptNode in nodes
+        for node in (PaintByNumberNode, PBNEvalNode, PBNPromptNode):
+            assert node in nodes
 
-    def test_input_order_is_backward_compatible(self):
-        names = [inp.name for inp in PBNPromptNode.define_schema().inputs]
-        assert names == [
-            "style",
-            "detail_level",
-            "color_palette",
-            "dialect",
-            "no_outlines",
-            "subject_focus",
-            "background",
-        ]
 
-    @pytest.mark.parametrize("style", STYLES)
-    @pytest.mark.parametrize("detail_level", DETAIL_LEVELS)
+class TestAxes:
     @pytest.mark.parametrize("dialect", DIALECTS)
-    @pytest.mark.parametrize("background", BACKGROUNDS)
-    def test_all_combinations_avoid_pbn_leak(self, style, detail_level, dialect, background):
-        prompt, neg = PBNPromptNode.execute(
-            style=style, detail_level=detail_level, dialect=dialect, background=background
-        )
-        assert isinstance(prompt, str) and len(prompt) > 20
-        assert isinstance(neg, str) and len(neg) > 20
-        low = prompt.lower()
-        assert "paint by number" not in low
-        assert "coloring book" not in low
-        assert ".." not in prompt
+    def test_all_combinations_clean(self, dialect):
+        for subject, style, detail, bg in itertools.product(SUBJECTS, STYLES, DETAIL_LEVELS, BACKGROUNDS):
+            prompt, neg = build_prompt(
+                subject=subject, style=style, detail_level=detail, background=bg, dialect=dialect
+            )
+            low = prompt.lower()
+            assert len(prompt) > 20 and len(neg) > 20
+            assert "paint by number" not in low and "coloring book" not in low
+            assert ".." not in prompt
+            assert low.count("lighting") == 1, prompt
+            assert low.count("screenprint") <= 1, prompt
+            assert "color budget" not in low
+            assert not re.search(r"\b\d+ to \d+\b", low), prompt
 
-    @pytest.mark.parametrize("style", STYLES)
-    @pytest.mark.parametrize("detail_level", DETAIL_LEVELS)
-    @pytest.mark.parametrize("background", BACKGROUNDS)
-    def test_diffusion_positive_has_no_negation_and_comma_joined(self, style, detail_level, background):
+    def test_clause_tables_have_no_lighting_words(self):
+        tables = (SUBJECT_CLAUSES, STYLE_CLAUSES, DETAIL_CLAUSES, PALETTE_CLAUSES, BACKGROUND_CLAUSES)
+        for table in tables:
+            for clause in table.values():
+                for text in (clause.edit, clause.natural, clause.tags):
+                    assert "lighting" not in text.lower()
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    def test_axes_are_distinct(self, dialect):
+        for axis, values in (
+            ("subject", SUBJECTS),
+            ("style", STYLES),
+            ("detail_level", DETAIL_LEVELS),
+            ("color_palette", COLOR_PALETTES),
+            ("background", BACKGROUNDS),
+        ):
+            prompts = {v: build_prompt(dialect=dialect, **{axis: v})[0] for v in values}
+            assert len(set(prompts.values())) == len(values), axis
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    def test_landscape_depth_dropped_for_solid_backdrop(self, dialect):
+        kept, _ = build_prompt(subject="landscape", dialect=dialect)
+        solid, _ = build_prompt(subject="landscape", background="solid_backdrop", dialect=dialect)
+        assert "foreground" in kept.lower() or "depth layers" in kept.lower()
+        assert "foreground" not in solid.lower() and "depth layers" not in solid.lower()
+
+    def test_invalid_values_fall_back(self):
         prompt, neg = build_prompt(
-            style=style,
-            detail_level=detail_level,
-            dialect="diffusion_img2img",
-            background=background,
-            subject_focus="blue hat.",
+            subject="x",
+            style="nope",
+            detail_level="x",
+            color_palette=5,  # type: ignore[arg-type]
+            background="z",
+            dialect="y",
+            subject_focus=3,  # type: ignore[arg-type]
         )
-        assert not NEGATION_RE.search(prompt)
-        assert "." not in prompt
-        assert "edges cohesive" not in prompt
-        assert "numbers" in neg and "harsh cast shadows" in neg
+        assert (prompt, neg) == build_prompt()
 
-    def test_flux_natural_has_no_edit_verb(self):
-        for style in STYLES:
-            prompt, _ = build_prompt(style=style, dialect="flux_natural")
-            assert "restyle this" not in prompt.lower()
+    def test_negative_always_lineless(self):
+        _, neg = build_prompt()
+        assert "black outlines" in neg and "numbers" in neg and "harsh cast shadows" in neg
 
-    @pytest.mark.parametrize("style", STYLES)
-    @pytest.mark.parametrize("detail_level", DETAIL_LEVELS)
+
+class TestDialects:
+    @pytest.mark.parametrize("subject", SUBJECTS)
     @pytest.mark.parametrize("palette", COLOR_PALETTES)
-    def test_diffusion_palette_clean_and_within_token_budget(self, style, detail_level, palette):
+    def test_diffusion_clean_and_within_budget(self, subject, palette):
+        for style, detail, bg in itertools.product(STYLES, DETAIL_LEVELS, BACKGROUNDS):
+            prompt, _ = build_prompt(
+                subject=subject,
+                style=style,
+                detail_level=detail,
+                color_palette=palette,
+                background=bg,
+                dialect="diffusion_img2img",
+            )
+            assert not NEGATION_RE.search(prompt), prompt
+            assert "." not in prompt
+            assert "original hues" not in prompt
+            assert estimate_tokens(prompt) <= 65, (estimate_tokens(prompt), prompt)
+
+    def test_diffusion_budget_with_focus_and_custom_palette(self):
         prompt, _ = build_prompt(
-            style=style, detail_level=detail_level, color_palette=palette, dialect="diffusion_img2img"
+            subject="portrait",
+            style="screenprint_poster",
+            detail_level="standard",
+            background="simplify",
+            dialect="diffusion_img2img",
+            subject_focus="preserve both faces and the cake",
+            custom_palette="acrylic_12",
         )
-        assert not NEGATION_RE.search(prompt)
-        assert "." not in prompt
-        assert estimate_tokens(prompt) <= 65, prompt
+        assert estimate_tokens(prompt) <= 75, (estimate_tokens(prompt), prompt)
+        assert "preserve" not in prompt.lower()
 
-    @pytest.mark.parametrize("dialect", DIALECTS)
-    def test_palettes_are_distinct_and_never_mention_color_counts(self, dialect):
-        prompts = {p: build_prompt(dialect=dialect, color_palette=p)[0] for p in COLOR_PALETTES}
-        assert len(set(prompts.values())) == len(COLOR_PALETTES)
-        for text in prompts.values():
-            assert "roughly" not in text.lower()
-            assert "distinct flat colors" not in text.lower()
+    @pytest.mark.parametrize("subject", SUBJECTS)
+    def test_flux_natural_has_no_edit_verbs_or_negations(self, subject):
+        for style, palette in itertools.product(STYLES, COLOR_PALETTES):
+            prompt, _ = build_prompt(
+                subject=subject,
+                style=style,
+                color_palette=palette,
+                dialect="flux_natural",
+                subject_focus="preserve both faces.",
+            )
+            low = prompt.lower()
+            assert "restyle this" not in low
+            assert "preserve" not in low and "keep " not in low
+            assert not FLUX_LEAK_RE.search(prompt), prompt
 
-    @pytest.mark.parametrize("dialect", DIALECTS)
-    def test_detail_levels_are_distinct(self, dialect):
-        prompts = {d: build_prompt(dialect=dialect, detail_level=d)[0] for d in DETAIL_LEVELS}
-        assert len(set(prompts.values())) == len(DETAIL_LEVELS)
+    def test_edit_instruction_states_exclusions_in_prose(self):
+        prompt, _ = build_prompt(dialect="edit_instruction")
+        assert prompt.startswith("Keep the exact composition")
+        assert "no outlines" in prompt
 
-    @pytest.mark.parametrize("dialect", DIALECTS)
-    def test_portrait_does_not_conflict_with_background_or_palette(self, dialect):
-        from pbn_node.pbn_prompt_node import STYLE_DESCRIPTIONS
 
-        txt = STYLE_DESCRIPTIONS["portrait"][dialect].lower()
-        assert "background" not in txt
-        assert "skin-tone" not in txt
-
-    def test_no_outlines_and_subject_focus(self):
-        p_with, neg_with = PBNPromptNode.execute(no_outlines=True, subject_focus="keep blue hat")
-        assert "keep blue hat" in p_with.lower()
-        assert "no black outlines" in p_with.lower()
-        assert "black outlines" in neg_with.lower()
-
-        p_no_out, neg_no_out = PBNPromptNode.execute(no_outlines=False, subject_focus="")
-        assert "black outlines" not in p_no_out.lower()
-        assert "black outlines" not in neg_no_out.lower()
-
+class TestTextInputs:
     @pytest.mark.parametrize("dialect", DIALECTS)
     def test_subject_focus_punctuation_and_placement(self, dialect):
         prompt, _ = build_prompt(dialect=dialect, subject_focus="both faces and the cake..")
         assert ".." not in prompt
         idx = prompt.find("both faces and the cake")
-        assert 0 <= idx < len(prompt) / 2
+        assert 0 <= idx < len(prompt) * 0.75
 
-    def test_subject_focus_imperative_not_duplicated(self):
-        prompt, _ = build_prompt(dialect="edit_instruction", subject_focus="preserve the cake.")
-        assert "Focus on preserve" not in prompt
-        assert "Preserve the cake." in prompt
-        assert "Preserve preserve" not in prompt
+    def test_subject_focus_imperative_per_dialect(self):
+        edit, _ = build_prompt(dialect="edit_instruction", subject_focus="preserve the cake.")
+        assert "Preserve the cake." in edit
+        assert "Keep clear focus on preserve" not in edit and "Preserve preserve" not in edit
+        plain, _ = build_prompt(dialect="edit_instruction", subject_focus="the cake")
+        assert "Keep clear focus on the cake." in plain
+        flux, _ = build_prompt(dialect="flux_natural", subject_focus="keep the cake")
+        assert "Clear focus on the cake." in flux
+        tags, _ = build_prompt(dialect="diffusion_img2img", subject_focus="Focus on the cake.")
+        assert "the cake" in tags and "focus" not in tags.lower()
 
-    def test_background_modes_change_prompt(self):
-        for dialect in DIALECTS:
-            keep, _ = build_prompt(dialect=dialect, background="keep")
-            simp, _ = build_prompt(dialect=dialect, background="simplify")
-            solid, _ = build_prompt(dialect=dialect, background="solid_backdrop")
-            assert len({keep, simp, solid}) == 3
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    def test_extra_instructions_appended_cleanly(self, dialect):
+        prompt, _ = build_prompt(dialect=dialect, extra_instructions="warm sunlit atmosphere.")
+        assert "arm sunlit atmosphere" in prompt
+        assert ".." not in prompt
+        if dialect == "diffusion_img2img":
+            assert "." not in prompt
+        else:
+            assert "Warm sunlit atmosphere." in prompt
 
-    def test_invalid_values_fall_back(self):
-        prompt, neg = build_prompt(
-            style="nope",
-            detail_level="x",
-            color_palette=5,  # type: ignore[arg-type]
-            dialect="y",
-            background="z",
-        )
-        default_prompt, default_neg = build_prompt()
-        assert prompt == default_prompt
-        assert neg == default_neg
+    @pytest.mark.parametrize(
+        ("spec", "expect"),
+        [
+            ("acrylic_12", ["Titanium White", "Cadmium Red"]),
+            ("acrylic_24", ["Portrait Pink", "Raw Umber"]),
+            ("#C8102E, Cadmium Red\n#1E3A8A, Ultramarine", ["Cadmium Red", "Ultramarine"]),
+            ("#ff0000\n#0000ff", ["red", "blue"]),
+            ("ochre, sage green, navy", ["ochre", "sage green", "navy"]),
+        ],
+    )
+    def test_custom_palette_names(self, spec, expect):
+        names = resolve_custom_palette_names(spec)
+        for item in expect:
+            assert item in names
 
-    def test_execute_ui_payload(self):
-        out = PBNPromptNode.execute(dialect="diffusion_img2img", color_palette="duotone")
+    def test_custom_palette_edge_cases(self):
+        assert resolve_custom_palette_names("") == []
+        assert resolve_custom_palette_names(None) == []
+        assert resolve_custom_palette_names("#ff0000") == []  # one hex only: invalid, no plain names
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    def test_custom_palette_overrides_color_palette(self, dialect):
+        prompt, _ = build_prompt(dialect=dialect, color_palette="monochrome", custom_palette="ochre, sage green, navy")
+        assert "sage green" in prompt
+        assert "monochrome" not in prompt.lower()
+        payload = parse_preview_payload({"dialect": dialect, "custom_palette": "ochre, sage green"})
+        assert payload["palette_label"] == "custom palette"
+
+    def test_custom_palette_cap(self):
+        spec = ", ".join(f"color{i}" for i in range(20))
+        edit, _ = build_prompt(dialect="edit_instruction", custom_palette=spec)
+        assert "matching tones" in edit and "color11" in edit and "color12" not in edit
+        tags, _ = build_prompt(dialect="diffusion_img2img", custom_palette=spec)
+        assert "color3" in tags and "color4" not in tags
+
+
+class TestPayload:
+    def test_execute_ui_payload_matches_preview(self):
+        out = PBNPromptNode.execute(dialect="diffusion_img2img", color_palette="duotone", subject="portrait")
         prompt, neg = out
         payload = out.ui["pbn_prompt"][0]
-        assert payload["prompt"] == prompt
-        assert payload["negative_prompt"] == neg
+        assert payload == parse_preview_payload(
+            {"dialect": "diffusion_img2img", "color_palette": "duotone", "subject": "portrait"}
+        )
+        assert payload["prompt"] == prompt and payload["negative_prompt"] == neg
         assert payload["est_tokens"] == estimate_tokens(prompt) > 0
-        assert payload["dialect"] == "diffusion_img2img"
-        assert payload["color_palette"] == "duotone"
+        assert "word_count" not in payload
 
+    def test_execute_payload_normalizes_invalid_inputs(self):
+        out = PBNPromptNode.execute(dialect="bad", color_palette="bad")
+        payload = out.ui["pbn_prompt"][0]
+        assert payload["dialect"] == "edit_instruction"
+        assert payload["color_palette"] == "faithful"
+        assert payload["palette_label"] == "faithful"
 
-class TestPreviewPayload:
     def test_defaults_on_empty_or_bad_payload(self):
         expected, _ = build_prompt()
         bad_payloads: list = [{}, None, "x", [1]]
         for bad in bad_payloads:
             assert parse_preview_payload(bad)["prompt"] == expected
 
-    @pytest.mark.parametrize(
-        ("raw", "expected"),
-        [("abc", "natural_clustered"), (5, "natural_clustered"), (None, "natural_clustered"), ("duotone", "duotone")],
-    )
-    def test_color_palette_coerced(self, raw, expected):
-        assert parse_preview_payload({"color_palette": raw})["color_palette"] == expected
-
-    def test_payload_matches_build_prompt(self):
-        out = parse_preview_payload(
-            {"style": "pet_animal", "dialect": "diffusion_img2img", "subject_focus": "corgi.", "background": "simplify"}
-        )
-        prompt, neg = build_prompt(
-            style="pet_animal", dialect="diffusion_img2img", subject_focus="corgi.", background="simplify"
-        )
-        assert out["prompt"] == prompt
-        assert out["negative_prompt"] == neg
-        assert out["est_tokens"] == estimate_tokens(prompt)
-        assert out["dialect"] == "diffusion_img2img"
-
     def test_unknown_values_and_bad_types_fall_back(self):
-        out = parse_preview_payload({"style": 5, "dialect": "zzz", "no_outlines": "yes", "subject_focus": 3})
+        out = parse_preview_payload({"style": 5, "dialect": "zzz", "subject_focus": 3, "custom_palette": 9})
         assert out["prompt"] == build_prompt()[0]
         assert out["dialect"] == "edit_instruction"
+
+    def test_oversized_text_is_truncated(self):
+        out = parse_preview_payload({"subject_focus": "x" * 5000})
+        assert len(out["prompt"]) < 1500
+
+
+class _FakeRoutes:
+    def __init__(self):
+        self.handlers = {}
+
+    def post(self, path):
+        def deco(fn):
+            self.handlers[path] = fn
+            return fn
+
+        return deco
+
+
+class _FakeServer:
+    def __init__(self):
+        self.routes = _FakeRoutes()
+
+
+class _FakeRequest:
+    def __init__(self, data=None, fail=False):
+        self._data, self._fail = data, fail
+
+    async def json(self):
+        if self._fail:
+            raise ValueError("bad json")
+        return self._data
+
+
+class TestRoute:
+    def test_register_is_idempotent_and_serves_previews(self):
+        pytest.importorskip("aiohttp")
+        server = _FakeServer()
+        assert register_prompt_routes(server) is True
+        assert register_prompt_routes(server) is False
+        handler = server.routes.handlers["/pbn/preview_prompt"]
+
+        resp = asyncio.run(handler(_FakeRequest({"dialect": "flux_natural"})))
+        assert json.loads(resp.text)["dialect"] == "flux_natural"
+        resp = asyncio.run(handler(_FakeRequest(fail=True)))
+        assert json.loads(resp.text)["prompt"] == build_prompt()[0]
 
     def test_on_load_does_not_raise_without_server(self):
         ext = asyncio.run(comfy_entrypoint())

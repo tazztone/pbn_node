@@ -1,239 +1,216 @@
+import colorsys
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from comfy_api.latest import io
 
-DIALECTS = ("edit_instruction", "diffusion_img2img", "flux_natural")
-STYLES = ("flat_gouache", "portrait", "landscape", "bold_poster", "pet_animal", "cel_shaded")
+SUBJECTS = ("general", "portrait", "pet_animal", "landscape")
+STYLES = ("flat_vector", "matte_gouache", "screenprint_poster", "paper_cutout", "lineless_cel")
 DETAIL_LEVELS = ("beginner", "standard", "detailed")
-BACKGROUNDS = ("keep", "simplify", "solid_backdrop")
 COLOR_PALETTES = (
-    "natural_clustered",
+    "faithful",
     "analogous",
-    "harmonious_muted",
+    "muted_neutral",
     "warm_earthy",
     "cool_nordic",
-    "pastel_tints",
-    "vintage_screenprint",
+    "pastel",
     "duotone",
     "monochrome",
 )
+BACKGROUNDS = ("keep", "simplify", "solid_backdrop")
+DIALECTS = ("edit_instruction", "flux_natural", "diffusion_img2img")
 
-STYLE_DESCRIPTIONS: dict[str, dict[str, str]] = {
-    "flat_gouache": {
-        "edit_instruction": (
-            "Restyle this image as a clean matte flat gouache illustration made of distinct, "
-            "uniformly filled color blocks with crisp hard edges and even diffused lighting."
-        ),
-        "diffusion_img2img": "matte flat gouache illustration, uniform color blocks, crisp edges, even lighting",
-        "flux_natural": (
-            "A clean matte flat gouache illustration built from distinct, uniformly filled color blocks "
-            "with crisp hard edges and soft even lighting."
-        ),
-    },
-    "portrait": {
-        "edit_instruction": (
-            "Restyle this portrait as a clean matte flat gouache illustration, preserving exact facial "
-            "likeness and clear eyes, eyebrows, and lips, with flat tonal facial planes and simplified hair "
-            "under even diffused lighting."
-        ),
-        "diffusion_img2img": (
-            "matte flat gouache portrait, faithful likeness, clear eyes and lips, flat tonal facial planes, "
-            "simplified hair, even lighting"
-        ),
-        "flux_natural": (
-            "A clean matte flat gouache portrait with faithful facial likeness, clear eyes, eyebrows, and lips, "
-            "flat tonal facial planes, simplified hair, and soft even lighting."
-        ),
-    },
-    "landscape": {
-        "edit_instruction": (
-            "Restyle this scene as a clean matte flat gouache landscape illustration with broad "
-            "atmospheric color planes, clear foreground-midground-background separation, and "
-            "simplified foliage, clouds, and water under even diffused light."
-        ),
-        "diffusion_img2img": (
-            "matte flat gouache landscape, broad color planes, clear depth layers, simplified foliage, "
-            "clouds, water, even lighting"
-        ),
-        "flux_natural": (
-            "A clean matte flat gouache landscape with broad atmospheric color planes, clear foreground, "
-            "midground, and background separation, and simplified foliage, clouds, and water in soft even light."
-        ),
-    },
-    "bold_poster": {
-        "edit_instruction": (
-            "Restyle this image as a mid-century flat screenprint travel poster with bold geometric "
-            "color shapes, high-contrast shadow-free planes, and crisp edges."
-        ),
-        "diffusion_img2img": (
-            "mid-century flat screenprint poster, bold geometric shapes, shadow-free matte planes, crisp edges"
-        ),
-        "flux_natural": (
-            "A mid-century flat screenprint travel poster with bold geometric color shapes, "
-            "high-contrast shadow-free planes, and crisp edges."
-        ),
-    },
-    "pet_animal": {
-        "edit_instruction": (
-            "Restyle this animal photo as a clean matte flat gouache illustration, smoothing fur or feathers "
-            "into a few clean directional color planes while keeping crisp eyes, nose, and markings, "
-            "under even diffused lighting."
-        ),
-        "diffusion_img2img": (
-            "matte flat gouache animal illustration, simplified directional fur planes, crisp eyes and nose, "
-            "even lighting"
-        ),
-        "flux_natural": (
-            "A clean matte flat gouache animal portrait where fur or feathers are simplified into a few clean "
-            "directional color planes, with crisp eyes, nose, and markings in soft even lighting."
-        ),
-    },
-    "cel_shaded": {
-        "edit_instruction": (
-            "Restyle this image as a crisp cel-shaded anime-style illustration with flat color blocks, "
-            "sharp-edged two-tone shadow shapes, and even diffused lighting."
-        ),
-        "diffusion_img2img": (
-            "crisp cel-shaded illustration, flat color blocks, two-tone shadow shapes, clean edges, even lighting"
-        ),
-        "flux_natural": (
-            "A crisp cel-shaded illustration with flat color blocks, sharp-edged two-tone shadow shapes, "
-            "and clean vector-like edges in soft even lighting."
-        ),
-    },
+MAX_TEXT_LEN = 500
+
+
+@dataclass(frozen=True)
+class Clause:
+    """One prompt fragment in the three dialect shapes."""
+
+    edit: str
+    natural: str
+    tags: str
+
+    def for_dialect(self, dialect: str) -> str:
+        if dialect == "edit_instruction":
+            return self.edit
+        if dialect == "flux_natural":
+            return self.natural
+        return self.tags
+
+
+EMPTY = Clause("", "", "")
+
+# Subject owns feature preservation only: no medium, lighting, or background words.
+SUBJECT_CLAUSES: dict[str, Clause] = {
+    "general": EMPTY,
+    "portrait": Clause(
+        "Preserve exact facial likeness with clear eyes, eyebrows, and lips, flat tonal facial planes, "
+        "and simplified hair.",
+        "Facial likeness is faithful, with clear eyes, eyebrows, and lips, flat tonal facial planes, "
+        "and simplified hair.",
+        "faithful likeness, clear eyes and lips, flat facial planes",
+    ),
+    "pet_animal": Clause(
+        "Smooth fur or feathers into a few clean directional color planes while keeping crisp eyes, "
+        "nose, and markings.",
+        "Fur or feathers are smoothed into a few clean directional color planes, with crisp eyes, nose, and markings.",
+        "directional fur planes, crisp eyes and nose",
+    ),
+    "landscape": Clause(
+        "Use broad atmospheric color planes with simplified foliage, clouds, and water.",
+        "The scene uses broad atmospheric color planes with simplified foliage, clouds, and water.",
+        "broad atmospheric planes, simple foliage, clouds",
+    ),
+}
+# Appended for landscape only when the background is kept or simplified.
+LANDSCAPE_DEPTH = Clause(
+    "Keep clear foreground, midground, and background layers.",
+    "Clear foreground, midground, and background layers stay separated.",
+    "clear depth layers",
+)
+
+# Style owns medium and edge rendering only: no subject, tone-count, or lighting words.
+STYLE_CLAUSES: dict[str, Clause] = {
+    "flat_vector": Clause(
+        "Restyle this image as a clean flat vector illustration made of crisp, borderless uniform color shapes.",
+        "A clean flat vector illustration built from crisp, borderless uniform color shapes.",
+        "flat vector illustration, crisp borderless color shapes",
+    ),
+    "matte_gouache": Clause(
+        "Restyle this image as a smooth flat matte gouache illustration with clean, unblended uniform color shapes.",
+        "A smooth flat matte gouache illustration made of clean, unblended uniform color shapes.",
+        "flat matte gouache illustration, unblended uniform color shapes",
+    ),
+    "screenprint_poster": Clause(
+        "Restyle this image as a mid-century flat screenprint poster with bold geometric color shapes and crisp edges.",
+        "A mid-century flat screenprint poster with bold geometric color shapes and crisp edges.",
+        "mid-century flat screenprint poster, bold geometric shapes",
+    ),
+    "paper_cutout": Clause(
+        "Restyle this image as a flat layered paper-cutout illustration with crisp stepped color silhouettes.",
+        "A flat layered paper-cutout illustration with crisp stepped color silhouettes.",
+        "flat paper-cutout illustration, crisp stepped color silhouettes",
+    ),
+    "lineless_cel": Clause(
+        "Restyle this image as a crisp lineless cel-shaded illustration with clean hard-edged flat color blocks.",
+        "A crisp lineless cel-shaded illustration built from clean hard-edged flat color blocks.",
+        "lineless cel-shaded illustration, hard-edged flat blocks",
+    ),
 }
 
-# Hue/tint clustering: models understand color-grade language far better than color counts, and tighter
-# hue/value clusters let Paint By Number's K-means separate fewer, cleaner pots.
-PALETTE_DESCRIPTIONS: dict[str, dict[str, str]] = {
-    "natural_clustered": {
-        "edit_instruction": ("Keep the original hues but merge stray off-tints into clean, cohesive color families."),
-        "diffusion_img2img": "original hues, cohesive color families",
-        "flux_natural": "The original hues are kept, with stray off-tints merged into clean, cohesive color families.",
-    },
-    "analogous": {
-        "edit_instruction": (
-            "Cluster all colors into one tight analogous hue family with a unified color temperature."
-        ),
-        "diffusion_img2img": "analogous hue family, unified color temperature",
-        "flux_natural": "All colors cluster into one tight analogous hue family with a unified color temperature.",
-    },
-    "harmonious_muted": {
-        "edit_instruction": (
-            "Apply one unified color grade of muted, desaturated neutrals with 2 to 3 cohesive accent hues."
-        ),
-        "diffusion_img2img": "unified muted color grade, desaturated neutrals, 2 to 3 accent hues",
-        "flux_natural": "One unified color grade of muted, desaturated neutrals with 2 to 3 cohesive accent hues.",
-    },
-    "warm_earthy": {
-        "edit_instruction": "Grade the colors into a warm earthy family of ochre, terracotta, olive, umber, and cream.",
-        "diffusion_img2img": "warm earthy palette, ochre, terracotta, olive, umber, cream",
-        "flux_natural": "The colors form a warm earthy family of ochre, terracotta, olive, umber, and cream.",
-    },
-    "cool_nordic": {
-        "edit_instruction": (
-            "Grade the colors into a cool nordic family of slate blue, sage, dusty teal, and soft gray."
-        ),
-        "diffusion_img2img": "cool nordic palette, slate blue, sage, dusty teal, soft gray",
-        "flux_natural": "The colors form a cool nordic family of slate blue, sage, dusty teal, and soft gray.",
-    },
-    "pastel_tints": {
-        "edit_instruction": "Use high-key soft pastel tints with lifted shadows and low chroma variance.",
-        "diffusion_img2img": "high-key pastel tints, lifted shadows, low chroma variance",
-        "flux_natural": "Colors are high-key soft pastel tints with lifted shadows and low chroma variance.",
-    },
-    "vintage_screenprint": {
-        "edit_instruction": ("Use a retro limited-ink screenprint palette of a few bold dominant hues on warm cream."),
-        "diffusion_img2img": "retro limited-ink screenprint palette, few bold hues, warm cream",
-        "flux_natural": (
-            "The colors are a retro limited-ink screenprint palette of a few bold dominant hues on warm cream."
-        ),
-    },
-    "duotone": {
-        "edit_instruction": (
-            "Reduce the image to the 2 dominant complementary hue families of the source, "
-            "each stepped into light, mid, and dark tints."
-        ),
-        "diffusion_img2img": "duotone, 2 complementary hue families, light mid dark tints",
-        "flux_natural": (
-            "The image is reduced to the 2 dominant complementary hue families of the source, "
-            "each stepped into light, mid, and dark tints."
-        ),
-    },
-    "monochrome": {
-        "edit_instruction": (
-            "Reduce the image to the single dominant hue of the source, stepped into clean light-to-dark value bands."
-        ),
-        "diffusion_img2img": "monochrome, single dominant hue, clean light to dark value bands",
-        "flux_natural": (
-            "The image is reduced to the single dominant hue of the source, stepped into clean light-to-dark "
-            "value bands."
-        ),
-    },
+# Detail owns shape size and tonal stepping qualitatively. No numerals: image models cannot count bands.
+DETAIL_CLAUSES: dict[str, Clause] = {
+    "beginner": Clause(
+        "Use broad, easy-to-paint shapes with minimal tonal steps per hue, removing tiny clutter and texture.",
+        "Shapes are broad and easy to paint, with minimal tonal steps per hue and tiny clutter removed.",
+        "broad easy shapes, minimal tonal steps",
+    ),
+    "standard": Clause(
+        "Use medium shapes with moderate stepped tonal planes per hue, merging small busy textures "
+        "while keeping focal features sharp.",
+        "Shapes are medium, with moderate stepped tonal planes per hue, small busy textures merged, "
+        "and focal features sharp.",
+        "medium shapes, moderate tonal planes, sharp focal details",
+    ),
+    "detailed": Clause(
+        "Use finer stepped tonal planes and keep crisp small focal features and accents while flattening "
+        "surface grain.",
+        "Tonal planes are finer and stepped, with crisp small focal features and accents and surface grain "
+        "flattened smooth.",
+        "fine tonal planes, crisp focal accents, smooth surfaces",
+    ),
 }
 
-# detail_level owns shape complexity AND tonal value steps per hue.
-DETAIL_DESCRIPTIONS: dict[str, dict[str, str]] = {
-    "edit_instruction": {
-        "beginner": (
-            "Use only 2 to 3 bold tonal value bands per hue in large, easy-to-paint shapes, "
-            "removing tiny clutter and texture."
-        ),
-        "standard": (
-            "Use 3 to 4 clean stepped value planes per hue in medium shapes, merging small busy textures "
-            "while keeping focal features sharp."
-        ),
-        "detailed": (
-            "Use finer stepped tonal transitions and keep crisp fine focal features and small accents "
-            "while flattening surface grain."
-        ),
-    },
-    "diffusion_img2img": {
-        "beginner": "2 to 3 bold tonal bands per hue, large simple shapes",
-        "standard": "3 to 4 tonal planes per hue, medium flat shapes, sharp focal details",
-        "detailed": "fine stepped tonal shifts, crisp focal accents, smooth surfaces",
-    },
-    "flux_natural": {
-        "beginner": (
-            "Each hue uses only 2 to 3 bold tonal value bands in large, easy-to-paint shapes, "
-            "with tiny clutter and texture removed."
-        ),
-        "standard": (
-            "Each hue uses 3 to 4 clean stepped value planes in medium shapes, with small busy textures merged "
-            "and focal features kept sharp."
-        ),
-        "detailed": (
-            "Tonal transitions are finer and stepped, with crisp fine focal features and small accents "
-            "and surface grain flattened smooth."
-        ),
-    },
+# Palette owns the hue family only. Language models grade color well and count it badly,
+# so tight hue clusters let K-means find fewer, cleaner pots.
+PALETTE_CLAUSES: dict[str, Clause] = {
+    "faithful": Clause(
+        "Keep the original hues, merging stray off-tints into cohesive color families.",
+        "The original hues stay faithful, with stray off-tints merged into cohesive color families.",
+        "cohesive natural colors",
+    ),
+    "analogous": Clause(
+        "Cluster all colors into one tight analogous hue family with a unified color temperature.",
+        "All colors cluster into one tight analogous hue family with a unified color temperature.",
+        "analogous hue family, unified color temperature",
+    ),
+    "muted_neutral": Clause(
+        "Apply one unified grade of muted, desaturated neutrals with a few cohesive accent hues.",
+        "One unified grade of muted, desaturated neutrals with a few cohesive accent hues.",
+        "unified muted grade, desaturated neutrals, few accent hues",
+    ),
+    "warm_earthy": Clause(
+        "Grade the colors into a warm earthy family of ochre, terracotta, olive, umber, and cream.",
+        "The colors form a warm earthy family of ochre, terracotta, olive, umber, and cream.",
+        "warm earthy palette, ochre, terracotta, olive, umber",
+    ),
+    "cool_nordic": Clause(
+        "Grade the colors into a cool nordic family of slate blue, sage, dusty teal, and soft gray.",
+        "The colors form a cool nordic family of slate blue, sage, dusty teal, and soft gray.",
+        "cool nordic palette, slate blue, sage, dusty teal, gray",
+    ),
+    "pastel": Clause(
+        "Use high-key soft pastel tints with lifted tones and low chroma variance.",
+        "Colors are high-key soft pastel tints with lifted tones and low chroma variance.",
+        "high-key pastel tints, low chroma variance",
+    ),
+    "duotone": Clause(
+        "Reduce the image to the two dominant complementary hue families of the source in clean stepped tints.",
+        "The image is reduced to the two dominant complementary hue families of the source in clean stepped tints.",
+        "duotone, two complementary hue families, stepped tints",
+    ),
+    "monochrome": Clause(
+        "Reduce the image to the single dominant hue of the source in clean pale-to-deep value bands.",
+        "The image is reduced to the single dominant hue of the source in clean pale-to-deep value bands.",
+        "monochrome, single dominant hue, pale to deep value bands",
+    ),
 }
 
-BACKGROUND_DESCRIPTIONS: dict[str, dict[str, str]] = {
-    "keep": {"edit_instruction": "", "diffusion_img2img": "", "flux_natural": ""},
-    "simplify": {
-        "edit_instruction": (
-            "Simplify the background into 2 to 4 broad flat color planes so the subject keeps the color budget."
-        ),
-        "diffusion_img2img": "simplified background of 2 to 4 broad flat color planes",
-        "flux_natural": "The background is simplified into 2 to 4 broad flat color planes.",
-    },
-    "solid_backdrop": {
-        "edit_instruction": "Replace the busy background with one clean solid matte backdrop color.",
-        "diffusion_img2img": "single solid matte backdrop color, clean plain background",
-        "flux_natural": "The background is one clean, solid matte backdrop color.",
-    },
+BACKGROUND_CLAUSES: dict[str, Clause] = {
+    "keep": EMPTY,
+    "simplify": Clause(
+        "Simplify the background into a few broad flat color planes.",
+        "The background is simplified into a few broad flat color planes.",
+        "simple flat background planes",
+    ),
+    "solid_backdrop": Clause(
+        "Replace the background with a single solid matte backdrop color.",
+        "The background is a single solid matte backdrop color.",
+        "solid matte backdrop",
+    ),
 }
 
-BASE_NEGATIVE = (
+# Lighting and lineless finish are stated once, here. Positive framing for flux_natural:
+# naming outlines, text, or numbers in positive prose makes T5/CLIP draw them.
+FINISH = Clause(
+    "Render with soft even lighting and solid edge-to-edge matte fills, with no outlines, brushstrokes, "
+    "gradients, cast shadows, text, or numbers.",
+    "Rendered with soft even lighting, smooth edge-to-edge solid matte fills, and clean unlabeled artwork.",
+    "soft even lighting, lineless matte fills, clean artwork",
+)
+
+COMPOSITION = Clause(
+    "Keep the exact composition, pose, framing, and proportions of the original image.",
+    "The composition, pose, framing, and proportions stay faithful to the original image.",
+    "",
+)
+
+NEGATIVE_PROMPT = (
+    "black outlines, ink lines, line art, comic borders, heavy contours, "
     "numbers, text, labels, watermarks, watercolor bleed, brushstrokes, canvas texture, "
     "photo grain, noise, soft gradients, bokeh, tiny speckles, cluttered micro details, harsh cast shadows"
 )
-OUTLINE_NEGATIVE = "black outlines, ink lines, line art, comic borders, heavy contours"
 
-_IMPERATIVE_RE = re.compile(r"^(keep|preserve|maintain|retain|focus|do not|don't)\b", re.IGNORECASE)
+_POS_IMPERATIVE_RE = re.compile(
+    r"^(?:please\s+)?(?:keep|preserve|maintain|retain|focus(?:\s+on)?|protect|highlight)\s+", re.IGNORECASE
+)
+_ANY_IMPERATIVE_RE = re.compile(
+    r"^(?:please\s+)?(?:keep|preserve|maintain|retain|focus|protect|highlight|do\s+not|don't)\b", re.IGNORECASE
+)
 _TOKEN_RE = re.compile(r"\w+|[^\w\s]")
+_HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
 
 def estimate_tokens(text: str) -> int:
@@ -245,133 +222,211 @@ def _pick(value: Any, options: tuple[str, ...], default: str) -> str:
     return value if isinstance(value, str) and value in options else default
 
 
-def _clean_focus(subject_focus: Any) -> str:
-    if not isinstance(subject_focus, str):
+def _clean_text(value: Any, max_len: int = MAX_TEXT_LEN) -> str:
+    if not isinstance(value, str):
         return ""
-    return subject_focus.strip().rstrip(".,;: ").strip()
+    return re.sub(r"\s+", " ", value[:max_len]).strip().rstrip(".,;: ").strip()
+
+
+def _hex_to_color_name(hex_str: str) -> str:
+    """Coarse human color name for a #RRGGBB value."""
+    h = hex_str.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+    hue, sat, val = colorsys.rgb_to_hsv(r, g, b)
+    hue *= 360.0
+    if val < 0.18:
+        return "black"
+    if sat < 0.12:
+        if val > 0.92:
+            return "white"
+        return "light gray" if val > 0.65 else "gray"
+    if sat < 0.35 and val > 0.85 and 20 <= hue < 70:
+        return "cream"
+    if 15 <= hue < 45 and val < 0.65:
+        return "brown"
+    if hue < 15 or hue >= 345:
+        return "red" if sat > 0.5 else "dusty rose"
+    if hue < 45:
+        return "orange"
+    if hue < 70:
+        return "yellow"
+    if hue < 100:
+        return "olive"
+    if hue < 165:
+        return "green"
+    if hue < 200:
+        return "teal"
+    if hue < 255:
+        return "navy" if val < 0.5 else "blue"
+    if hue < 290:
+        return "purple"
+    return "pink" if val > 0.7 else "magenta"
+
+
+def _dedupe(names: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for name in names:
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            out.append(name)
+    return out
+
+
+def resolve_custom_palette_names(spec: Any) -> list[str]:
+    """Paint/color names from a `custom_palette` spec (same format as PaintByNumberNode), else plain names."""
+    if not isinstance(spec, str) or not spec.strip():
+        return []
+    text = spec.strip()[:2000]
+    try:
+        from .backend.utils.color import parse_custom_palette
+
+        _, hex_colors, names = parse_custom_palette(text)
+    except ValueError:
+        tokens = [_clean_text(t) for t in re.split(r"[,;\n\r]+", text)]
+        return _dedupe([t for t in tokens if t and not _HEX_RE.match(t)])
+    return _dedupe([name or _hex_to_color_name(hx) for hx, name in zip(hex_colors, names, strict=True)])
+
+
+def _palette_clause(names: list[str], dialect: str) -> str:
+    cap = 4 if dialect == "diffusion_img2img" else 12
+    shown = names[:cap]
+    if dialect == "diffusion_img2img":
+        return f"limited palette of {', '.join(shown)}"
+    joined = ", ".join(shown[:-1]) + f", and {shown[-1]}" if len(shown) > 1 else shown[0]
+    if len(names) > cap:
+        joined += ", and matching tones"
+    if dialect == "edit_instruction":
+        return f"Restrict the colors to a cohesive palette of {joined}."
+    return f"The color palette is built from {joined}."
+
+
+def _focus_clause(focus: str, dialect: str) -> str:
+    if not focus:
+        return ""
+    if dialect == "edit_instruction":
+        if _ANY_IMPERATIVE_RE.match(focus):
+            return f"{focus[0].upper()}{focus[1:]}."
+        return f"Keep clear focus on {focus}."
+    stripped = _POS_IMPERATIVE_RE.sub("", focus).strip().rstrip(".")
+    if not stripped:
+        return ""
+    if dialect == "flux_natural":
+        return f"Clear focus on {stripped}."
+    return stripped
+
+
+def _extra_clause(extra: str, dialect: str) -> str:
+    if not extra:
+        return ""
+    if dialect == "diffusion_img2img":
+        return extra.replace(".", ",").strip(", ")
+    return f"{extra[0].upper()}{extra[1:]}."
+
+
+def _normalize(params: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "subject": _pick(params.get("subject"), SUBJECTS, "general"),
+        "style": _pick(params.get("style"), STYLES, "flat_vector"),
+        "detail_level": _pick(params.get("detail_level"), DETAIL_LEVELS, "standard"),
+        "color_palette": _pick(params.get("color_palette"), COLOR_PALETTES, "faithful"),
+        "background": _pick(params.get("background"), BACKGROUNDS, "keep"),
+        "dialect": _pick(params.get("dialect"), DIALECTS, "edit_instruction"),
+        "subject_focus": _clean_text(params.get("subject_focus")),
+        "custom_names": resolve_custom_palette_names(params.get("custom_palette")),
+        "extra": _clean_text(params.get("extra_instructions")),
+    }
+
+
+def _assemble(n: dict[str, Any]) -> tuple[str, str]:
+    dialect = n["dialect"]
+    palette = _palette_clause(n["custom_names"], dialect) if n["custom_names"] else None
+    subject = SUBJECT_CLAUSES[n["subject"]].for_dialect(dialect)
+    depth = ""
+    if n["subject"] == "landscape" and n["background"] != "solid_backdrop":
+        depth = LANDSCAPE_DEPTH.for_dialect(dialect)
+    parts = [
+        COMPOSITION.for_dialect(dialect),
+        STYLE_CLAUSES[n["style"]].for_dialect(dialect),
+        subject,
+        depth,
+        _focus_clause(n["subject_focus"], dialect),
+        palette if palette is not None else PALETTE_CLAUSES[n["color_palette"]].for_dialect(dialect),
+        DETAIL_CLAUSES[n["detail_level"]].for_dialect(dialect),
+        BACKGROUND_CLAUSES[n["background"]].for_dialect(dialect),
+        _extra_clause(n["extra"], dialect),
+        FINISH.for_dialect(dialect),
+    ]
+    parts = [p for p in parts if p]
+    return (", ".join(parts) if dialect == "diffusion_img2img" else " ".join(parts)), NEGATIVE_PROMPT
 
 
 def build_prompt(
-    style: str = "flat_gouache",
+    subject: str = "general",
+    style: str = "flat_vector",
     detail_level: str = "standard",
-    color_palette: str = "natural_clustered",
-    dialect: str = "edit_instruction",
-    no_outlines: bool = True,
-    subject_focus: str = "",
+    color_palette: str = "faithful",
     background: str = "keep",
+    dialect: str = "edit_instruction",
+    subject_focus: str = "",
+    custom_palette: str = "",
+    extra_instructions: str = "",
 ) -> tuple[str, str]:
     """Build (positive, negative) prompt. Pure function; shared by node and preview route."""
-    style = _pick(style, STYLES, "flat_gouache")
-    detail_level = _pick(detail_level, DETAIL_LEVELS, "standard")
-    color_palette = _pick(color_palette, COLOR_PALETTES, "natural_clustered")
-    dialect = _pick(dialect, DIALECTS, "edit_instruction")
-    background = _pick(background, BACKGROUNDS, "keep")
-    focus = _clean_focus(subject_focus)
+    return _assemble(
+        _normalize(
+            {
+                "subject": subject,
+                "style": style,
+                "detail_level": detail_level,
+                "color_palette": color_palette,
+                "background": background,
+                "dialect": dialect,
+                "subject_focus": subject_focus,
+                "custom_palette": custom_palette,
+                "extra_instructions": extra_instructions,
+            }
+        )
+    )
 
-    style_txt = STYLE_DESCRIPTIONS[style][dialect]
-    palette_txt = PALETTE_DESCRIPTIONS[color_palette][dialect]
-    detail_txt = DETAIL_DESCRIPTIONS[dialect][detail_level]
-    bg_txt = BACKGROUND_DESCRIPTIONS[background][dialect]
 
-    if dialect == "diffusion_img2img":
-        tags = [style_txt]
-        if focus:
-            tags.append(focus)
-        tags.append(palette_txt)
-        tags.append(detail_txt)
-        if bg_txt:
-            tags.append(bg_txt)
-        tags.append("lineless solid fills, clean artwork" if no_outlines else "solid matte fills, clean artwork")
-        prompt = ", ".join(tags)
-    else:
-        parts: list[str] = []
-        if dialect == "edit_instruction":
-            parts.append("Keep the exact composition, pose, framing, and proportions of the original image.")
-        else:
-            parts.append("The composition, pose, framing, and proportions stay faithful to the original image.")
-        parts.append(style_txt)
-        if focus:
-            if _IMPERATIVE_RE.match(focus):
-                parts.append(f"{focus[0].upper()}{focus[1:]}.")
-            elif dialect == "edit_instruction":
-                parts.append(f"Focus on {focus}.")
-            else:
-                parts.append(f"Clear focus on {focus}.")
-        parts.append(palette_txt)
-        parts.append(detail_txt)
-        if bg_txt:
-            parts.append(bg_txt)
-        if dialect == "edit_instruction":
-            if no_outlines:
-                parts.append(
-                    "Use even diffused lighting with no harsh cast shadows, lineless solid matte fills "
-                    "with no black outlines, no ink lines, no brushstrokes, no soft gradients, "
-                    "and no text or numbers."
-                )
-            else:
-                parts.append(
-                    "Use even diffused lighting with no harsh cast shadows and solid matte fills "
-                    "with no brushstrokes, no soft gradients, and no text or numbers."
-                )
-        else:
-            if no_outlines:
-                parts.append(
-                    "Everything is rendered as lineless solid matte fills with soft even lighting, "
-                    "clean unlabeled artwork, and zero outlines, text, or numbers."
-                )
-            else:
-                parts.append(
-                    "Everything is rendered as solid matte fills with soft even lighting and clean unlabeled artwork."
-                )
-        prompt = " ".join(parts)
-
-    negative_prompt = f"{OUTLINE_NEGATIVE}, {BASE_NEGATIVE}" if no_outlines else BASE_NEGATIVE
-    return prompt, negative_prompt
+def _build_payload(params: dict[str, Any]) -> dict[str, Any]:
+    """Normalize raw params and build the UI/preview payload. Single path for node and route."""
+    n = _normalize(params)
+    prompt, negative = _assemble(n)
+    return {
+        "prompt": prompt,
+        "negative_prompt": negative,
+        "est_tokens": estimate_tokens(prompt),
+        "dialect": n["dialect"],
+        "color_palette": n["color_palette"],
+        "palette_label": "custom palette" if n["custom_names"] else n["color_palette"].replace("_", " "),
+    }
 
 
 def parse_preview_payload(data: Any) -> dict[str, Any]:
     """Sanitize untrusted JSON from the live-preview route and build the preview result."""
-    if not isinstance(data, dict):
-        data = {}
-    color_palette = _pick(data.get("color_palette"), COLOR_PALETTES, "natural_clustered")
-    dialect = _pick(data.get("dialect"), DIALECTS, "edit_instruction")
-    focus = data.get("subject_focus", "")
-    focus = focus[:500] if isinstance(focus, str) else ""
-    no_outlines = data.get("no_outlines", True)
-    prompt, negative_prompt = build_prompt(
-        style=data.get("style", "flat_gouache"),
-        detail_level=data.get("detail_level", "standard"),
-        color_palette=color_palette,
-        dialect=dialect,
-        no_outlines=no_outlines if isinstance(no_outlines, bool) else True,
-        subject_focus=focus,
-        background=data.get("background", "keep"),
-    )
-    return {
-        "prompt": prompt,
-        "negative_prompt": negative_prompt,
-        "est_tokens": estimate_tokens(prompt),
-        "word_count": len(prompt.split()),
-        "dialect": dialect,
-        "color_palette": color_palette,
-    }
+    return _build_payload(data if isinstance(data, dict) else {})
 
 
-_ROUTES_REGISTERED = False
+_REGISTERED_SERVERS: set[int] = set()
 
 
-def register_prompt_routes() -> bool:
-    """Register POST /pbn/preview_prompt. Safe no-op outside a running ComfyUI server."""
-    global _ROUTES_REGISTERED
-    if _ROUTES_REGISTERED:
-        return False
+def register_prompt_routes(server_instance: Any = None) -> bool:
+    """Register POST /pbn/preview_prompt once per server. Safe no-op outside a running ComfyUI server."""
     try:
         from aiohttp import web
-        from server import PromptServer
     except ImportError:
         return False
-    instance = getattr(PromptServer, "instance", None)
+    instance = server_instance
     if instance is None:
+        try:
+            from server import PromptServer
+        except ImportError:
+            return False
+        instance = getattr(PromptServer, "instance", None)
+    if instance is None or id(instance) in _REGISTERED_SERVERS:
         return False
 
     @instance.routes.post("/pbn/preview_prompt")
@@ -382,12 +437,12 @@ def register_prompt_routes() -> bool:
             data = {}
         return web.json_response(parse_preview_payload(data))
 
-    _ROUTES_REGISTERED = True
+    _REGISTERED_SERVERS.add(id(instance))
     return True
 
 
 class PBNPromptNode(io.ComfyNode):
-    """Generates curated prompt presets for upstream AI image-editing models paired with Paint By Number."""
+    """Generates lineless flat-illustration prompts for upstream AI image-editing models paired with Paint By Number."""
 
     @classmethod
     def define_schema(cls):
@@ -396,35 +451,45 @@ class PBNPromptNode(io.ComfyNode):
             display_name="Paint By Number Edit Prompt",
             category="image/process",
             description=(
-                "Generates prompt presets for upstream AI image-editing models "
+                "Generates lineless flat-illustration prompts for upstream AI image-editing models "
                 "(pair output with Paint By Number 'flat_art' preset)."
             ),
             has_intermediate_output=True,
             inputs=[
                 io.Combo.Input(
+                    "subject",
+                    options=list(SUBJECTS),
+                    default="general",
+                    tooltip="Subject type: adds feature-preservation wording (faces, fur, landscape layers).",
+                ),
+                io.Combo.Input(
                     "style",
                     options=list(STYLES),
-                    default="flat_gouache",
-                    tooltip="Target flat illustration style optimized for clean PBN region extraction.",
+                    default="flat_vector",
+                    tooltip="Flat medium and edge look. Independent of subject. Always lineless.",
                 ),
                 io.Combo.Input(
                     "detail_level",
                     options=list(DETAIL_LEVELS),
                     default="standard",
-                    tooltip=(
-                        "Shape complexity and tonal value steps per hue: 'beginner' (2-3 bold bands, large shapes), "
-                        "'standard' (3-4 planes), 'detailed' (finer stepped tones)."
-                    ),
+                    tooltip="Shape size and tonal stepping per hue: beginner (broad), standard, detailed (finer).",
                 ),
                 io.Combo.Input(
                     "color_palette",
                     options=list(COLOR_PALETTES),
-                    default="natural_clustered",
+                    default="faithful",
                     optional=True,
                     tooltip=(
-                        "Hue/tint clustering & color grade. Tighter palettes (analogous, duotone, monochrome, "
-                        "warm_earthy, etc.) cluster colors naturally so Paint By Number needs fewer pots."
+                        "Hue family and color grade. Tighter families (analogous, duotone, monochrome, ...) "
+                        "let Paint By Number use fewer pots. Ignored when custom_palette is set."
                     ),
+                ),
+                io.Combo.Input(
+                    "background",
+                    options=list(BACKGROUNDS),
+                    default="keep",
+                    optional=True,
+                    tooltip="'keep' as is; 'simplify' to a few flat planes; 'solid_backdrop' one color (saves pots).",
                 ),
                 io.Combo.Input(
                     "dialect",
@@ -432,18 +497,9 @@ class PBNPromptNode(io.ComfyNode):
                     default="edit_instruction",
                     optional=True,
                     tooltip=(
-                        "'edit_instruction' for Flux Kontext / Qwen-Image-Edit / API editors; "
-                        "'diffusion_img2img' for SDXL / SD1.5 tag-style img2img + ControlNet; "
-                        "'flux_natural' for Flux.1 Dev img2img (descriptive prose, ignores negative prompt)."
-                    ),
-                ),
-                io.Boolean.Input(
-                    "no_outlines",
-                    default=True,
-                    optional=True,
-                    tooltip=(
-                        "Forbid black outlines, ink lines, text, and numbers "
-                        "(strongly recommended for clean PBN quantization)."
+                        "'edit_instruction': Flux Kontext / Qwen-Image-Edit / API editors. "
+                        "'flux_natural': Flux.1 Dev img2img (prose, negative prompt ignored). "
+                        "'diffusion_img2img': SDXL / SD1.5 tag-style img2img + ControlNet."
                     ),
                 ),
                 io.String.Input(
@@ -451,17 +507,24 @@ class PBNPromptNode(io.ComfyNode):
                     default="",
                     optional=True,
                     placeholder="e.g. both faces and the cake",
-                    tooltip="Optional subject/likeness preservation focus (e.g. 'preserve both faces and the cake').",
+                    tooltip="Optional subject to keep sharp. Leading verbs like 'preserve' are normalized per dialect.",
                 ),
-                io.Combo.Input(
-                    "background",
-                    options=list(BACKGROUNDS),
-                    default="keep",
+                io.String.Input(
+                    "custom_palette",
+                    default="",
                     optional=True,
+                    placeholder="e.g. acrylic_12, or #C8102E, Cadmium Red",
                     tooltip=(
-                        "'keep' leaves background as is; 'simplify' reduces it to a few flat planes; "
-                        "'solid_backdrop' replaces it with one solid color (saves paint pots)."
+                        "Optional physical paint set (same format as Paint By Number custom_palette) "
+                        "or plain color names. Steers the editor toward those colors; overrides color_palette."
                     ),
+                ),
+                io.String.Input(
+                    "extra_instructions",
+                    default="",
+                    optional=True,
+                    placeholder="e.g. warm sunlit atmosphere",
+                    tooltip="Optional freeform addition, placed before the lineless finish clause.",
                 ),
             ],
             outputs=[
@@ -481,29 +544,27 @@ class PBNPromptNode(io.ComfyNode):
     @classmethod
     def execute(
         cls,
-        style: str = "flat_gouache",
+        subject: str = "general",
+        style: str = "flat_vector",
         detail_level: str = "standard",
-        color_palette: str = "natural_clustered",
-        dialect: str = "edit_instruction",
-        no_outlines: bool = True,
-        subject_focus: str = "",
+        color_palette: str = "faithful",
         background: str = "keep",
+        dialect: str = "edit_instruction",
+        subject_focus: str = "",
+        custom_palette: str = "",
+        extra_instructions: str = "",
     ):
-        prompt, negative_prompt = build_prompt(
-            style, detail_level, color_palette, dialect, no_outlines, subject_focus, background
+        payload = _build_payload(
+            {
+                "subject": subject,
+                "style": style,
+                "detail_level": detail_level,
+                "color_palette": color_palette,
+                "background": background,
+                "dialect": dialect,
+                "subject_focus": subject_focus,
+                "custom_palette": custom_palette,
+                "extra_instructions": extra_instructions,
+            }
         )
-        return io.NodeOutput(
-            prompt,
-            negative_prompt,
-            ui={
-                "pbn_prompt": [
-                    {
-                        "prompt": prompt,
-                        "negative_prompt": negative_prompt,
-                        "est_tokens": estimate_tokens(prompt),
-                        "dialect": dialect,
-                        "color_palette": color_palette,
-                    }
-                ]
-            },
-        )
+        return io.NodeOutput(payload["prompt"], payload["negative_prompt"], ui={"pbn_prompt": [payload]})
