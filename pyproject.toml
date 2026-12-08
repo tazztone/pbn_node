@@ -47,6 +47,8 @@ module = [
     "networkx.*",
     "kneed.*",
     "comfy_api.*",
+    "aiohttp.*",
+    "server",
     "folder_paths",
     "skimage.*",
     "scipy.*",

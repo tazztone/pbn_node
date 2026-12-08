@@ -160,10 +160,29 @@ evaluates `PBN_DATA` locally via `backend/evaluation/` without external APIs or 
 
 `PBNPromptNode` (`pbn_prompt_node.py`, registered under `image/process` as **Paint By Number Edit Prompt**)
 generates lineless flat-illustration prompts (`PROMPT` and `NEGATIVE_PROMPT`) for upstream AI image-editing
-models (Flux Kontext, Qwen-Image-Edit, API editors, or SDXL/Flux img2img) across 4 styles
-(`flat_gouache`, `portrait`, `landscape`, `bold_poster`), 3 detail levels (`beginner`, `standard`, `detailed`),
-and 2 dialects (`edit_instruction`, `diffusion_img2img`), with `no_outlines=True` preventing black ink lines,
-text, or numbers from corrupting quantization.
+models (Flux Kontext, Qwen-Image-Edit, API editors, or SDXL/Flux img2img) across 6 styles
+(`flat_gouache`, `portrait`, `landscape`, `bold_poster`, `pet_animal`, `cel_shaded`), 3 detail levels
+(`beginner`, `standard`, `detailed`), 3 dialects, and a `background` control (`keep`, `simplify`,
+`solid_backdrop`), with `no_outlines=True` preventing black ink lines, text, or numbers from corrupting
+quantization.
+
+| Dialect | Target | Shape |
+|---|---|---|
+| `edit_instruction` | Flux Kontext, Qwen-Image-Edit, API editors | Imperative sentences; exclusions stated in prose. |
+| `diffusion_img2img` | SDXL / SD1.5 img2img + ControlNet | Comma-joined affirmative tags only (CLIP ignores "no"); exclusions live in `NEGATIVE_PROMPT`. |
+| `flux_natural` | Flux.1 Dev img2img | Descriptive prose, no edit verbs; exclusions in positive prose since negatives are ignored. |
+
+`build_prompt()` in `pbn_prompt_node.py` is the single source of truth. `subject_focus` is cleaned of trailing
+punctuation and placed right after the style clause. `background` is the last input so saved workflows keep
+their positional `widgets_values`.
+
+**Live preview.** `js/pbn_preview.js` adds a non-serialized DOM widget to the node: prompt text, collapsible
+negative prompt (auto-open for `diffusion_img2img`), color-count and rough token pills (amber above 75 tokens
+for `diffusion_img2img`), and Copy buttons with a non-HTTPS clipboard fallback. It POSTs widget values to
+`/pbn/preview_prompt` (registered in `PBNExtension.on_load`, payload sanitized by `parse_preview_payload`) and
+re-renders on widget edit (debounced), workflow load, and link changes. Linked inputs resolve only on run, so the
+badge reads `Linked: run to resolve` until `onExecuted` delivers the exact `pbn_prompt` UI payload
+(`has_intermediate_output=True`; the node is not an output root).
 
 Recommended workflow for complex photos:
 `Load Image -> PBNPromptNode -> AI Image Edit Node -> PaintByNumberNode (preset='flat_art', no lineart needed) -> PBNEvalNode`.

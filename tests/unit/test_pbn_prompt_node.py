@@ -17,6 +17,7 @@ from pbn_node.pbn_prompt_node import (
     PBNPromptNode,
     build_prompt,
     estimate_tokens,
+    parse_preview_payload,
 )
 
 NEGATION_RE = re.compile(r"\b(no|zero|without)\b", re.IGNORECASE)
@@ -132,3 +133,36 @@ class TestPBNPromptNode:
         assert payload["est_tokens"] == estimate_tokens(prompt) > 0
         assert payload["dialect"] == "diffusion_img2img"
         assert payload["num_colors"] == 12
+
+
+class TestPreviewPayload:
+    def test_defaults_on_empty_or_bad_payload(self):
+        expected, _ = build_prompt()
+        bad_payloads: list = [{}, None, "x", [1]]
+        for bad in bad_payloads:
+            assert parse_preview_payload(bad)["prompt"] == expected
+
+    @pytest.mark.parametrize(("raw", "expected"), [("abc", 24), (-5, 0), (999, 48), (None, 24), (12, 12), ("7", 7)])
+    def test_num_colors_clamped(self, raw, expected):
+        assert parse_preview_payload({"num_colors": raw})["num_colors"] == expected
+
+    def test_payload_matches_build_prompt(self):
+        out = parse_preview_payload(
+            {"style": "pet_animal", "dialect": "diffusion_img2img", "subject_focus": "corgi.", "background": "simplify"}
+        )
+        prompt, neg = build_prompt(
+            style="pet_animal", dialect="diffusion_img2img", subject_focus="corgi.", background="simplify"
+        )
+        assert out["prompt"] == prompt
+        assert out["negative_prompt"] == neg
+        assert out["est_tokens"] == estimate_tokens(prompt)
+        assert out["dialect"] == "diffusion_img2img"
+
+    def test_unknown_values_and_bad_types_fall_back(self):
+        out = parse_preview_payload({"style": 5, "dialect": "zzz", "no_outlines": "yes", "subject_focus": 3})
+        assert out["prompt"] == build_prompt()[0]
+        assert out["dialect"] == "edit_instruction"
+
+    def test_on_load_does_not_raise_without_server(self):
+        ext = asyncio.run(comfy_entrypoint())
+        asyncio.run(ext.on_load())

@@ -251,6 +251,67 @@ def build_prompt(
     return prompt, negative_prompt
 
 
+def parse_preview_payload(data: Any) -> dict[str, Any]:
+    """Sanitize untrusted JSON from the live-preview route and build the preview result."""
+    if not isinstance(data, dict):
+        data = {}
+    num_colors = data.get("num_colors", 24)
+    try:
+        num_colors = max(0, min(48, int(num_colors)))
+    except (TypeError, ValueError):
+        num_colors = 24
+    dialect = _pick(data.get("dialect"), DIALECTS, "edit_instruction")
+    focus = data.get("subject_focus", "")
+    focus = focus[:500] if isinstance(focus, str) else ""
+    no_outlines = data.get("no_outlines", True)
+    prompt, negative_prompt = build_prompt(
+        style=data.get("style", "flat_gouache"),
+        detail_level=data.get("detail_level", "standard"),
+        num_colors=num_colors,
+        dialect=dialect,
+        no_outlines=no_outlines if isinstance(no_outlines, bool) else True,
+        subject_focus=focus,
+        background=data.get("background", "keep"),
+    )
+    return {
+        "prompt": prompt,
+        "negative_prompt": negative_prompt,
+        "est_tokens": estimate_tokens(prompt),
+        "word_count": len(prompt.split()),
+        "dialect": dialect,
+        "num_colors": num_colors,
+    }
+
+
+_ROUTES_REGISTERED = False
+
+
+def register_prompt_routes() -> bool:
+    """Register POST /pbn/preview_prompt. Safe no-op outside a running ComfyUI server."""
+    global _ROUTES_REGISTERED
+    if _ROUTES_REGISTERED:
+        return False
+    try:
+        from aiohttp import web
+        from server import PromptServer
+    except ImportError:
+        return False
+    instance = getattr(PromptServer, "instance", None)
+    if instance is None:
+        return False
+
+    @instance.routes.post("/pbn/preview_prompt")
+    async def _preview_prompt(request):
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        return web.json_response(parse_preview_payload(data))
+
+    _ROUTES_REGISTERED = True
+    return True
+
+
 class PBNPromptNode(io.ComfyNode):
     """Generates curated prompt presets for upstream AI image-editing models paired with Paint By Number."""
 
