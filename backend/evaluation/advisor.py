@@ -233,18 +233,44 @@ def evaluate_metrics(
     issues: list[DiagnosticIssue] = []
     preset_override = False
 
-    # === Stage 0: Invalid / bypassed prior warnings (Priority 98) ===
+    # === Stage 0: Invalid / bypassed prior warnings (Priority 97-99) ===
     if metrics.prior_warnings:
-        issues.append(
-            DiagnosticIssue(
-                severity="warn",
-                code="INVALID_LINEART_PRIOR",
-                title="Invalid/bypassed lineart prior ignored",
-                detail="; ".join(metrics.prior_warnings),
-                param_tweaks={},
-                priority=98,
+        invert_warns = [w for w in metrics.prior_warnings if "invert_lineart=" in w]
+        lineart_warns = [w for w in metrics.prior_warnings if "invert_lineart=" not in w and "lineart" in w]
+        other_warns = [w for w in metrics.prior_warnings if "invert_lineart=" not in w and "lineart" not in w]
+        if invert_warns:
+            issues.append(
+                DiagnosticIssue(
+                    severity="warn",
+                    code="INVERT_LINEART_NEEDED",
+                    title="Lineart polarity appears inverted",
+                    detail="; ".join(invert_warns),
+                    param_tweaks={"invert_lineart": "invert_lineart=True" in invert_warns[0]},
+                    priority=99,
+                )
             )
-        )
+        if lineart_warns:
+            issues.append(
+                DiagnosticIssue(
+                    severity="warn",
+                    code="INVALID_LINEART_PRIOR",
+                    title="Invalid/bypassed lineart prior ignored",
+                    detail="; ".join(lineart_warns),
+                    param_tweaks={},
+                    priority=98,
+                )
+            )
+        if other_warns:
+            issues.append(
+                DiagnosticIssue(
+                    severity="warn",
+                    code="INVALID_PRIOR",
+                    title="Invalid/bypassed perception prior ignored",
+                    detail="; ".join(other_warns),
+                    param_tweaks={},
+                    priority=97,
+                )
+            )
 
     # === Stage A: Preset / Input-Style Alignment (Priority 100) ===
     oversized_thresh = max(220, int(work_pixels / 4000))

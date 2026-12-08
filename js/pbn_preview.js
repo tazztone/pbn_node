@@ -123,6 +123,10 @@ app.registerExtension({
                     w.value = val;
                   }
                 }
+                const minRegWidget = this.widgets.find((item) => item.name === "min_region_size");
+                if (minRegWidget && minRegWidget.value !== 0) {
+                  minRegWidget.value = 0;
+                }
               } finally {
                 this._pbnSyncingPreset = false;
               }

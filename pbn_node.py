@@ -864,12 +864,20 @@ class PaintByNumberNode(io.ComfyNode):
         """Processes a single image frame."""
         h, w, _ = img_tensor.shape
 
-        # Validate lineart prior (guards against bypassed preprocessors passing raw RGB image)
+        # Validate perception priors (guards against bypassed preprocessors or inverted lineart)
         prior_warnings: list[str] = []
         lineart_t, lineart_warn = cls._validate_lineart_tensor(img_tensor, lineart_t, invert_lineart)
         if lineart_warn is not None:
             logger.warning(lineart_warn)
             prior_warnings.append(lineart_warn)
+        depth_t, depth_warn = cls._validate_passthrough_prior(img_tensor, depth_t, "depth")
+        if depth_warn is not None:
+            logger.warning(depth_warn)
+            prior_warnings.append(depth_warn)
+        normals_t, normals_warn = cls._validate_passthrough_prior(img_tensor, normals_t, "normals")
+        if normals_warn is not None:
+            logger.warning(normals_warn)
+            prior_warnings.append(normals_warn)
 
         # Decode per-frame perception inputs
         perception_i = cls._prepare_perception_inputs_for_frame(
@@ -1094,12 +1102,40 @@ class PaintByNumberNode(io.ComfyNode):
         g = (gray - vmin) / (vmax - vmin) if (vmax - vmin) > 1e-6 else np.clip(gray, 0.0, 1.0)
         if invert:
             g = 1.0 - g
+
+        frac_bright = float(np.mean(g > 0.8))
+        frac_dark = float(np.mean(g < 0.2))
+        if chroma_spread < 0.08 and frac_bright > 0.70 and frac_dark < 0.20:
+            suggested_invert = not invert
+            return (
+                None,
+                f"lineart polarity looks inverted (bright background, sparse dark lines); "
+                f"ignored — set invert_lineart={suggested_invert}",
+            )
+
         frac_hi = float(np.mean(g > 0.5))
         midtone = float(np.mean((g > 0.15) & (g < 0.85)))
         if (chroma_spread > 0.08 and frac_hi > 0.30) or (frac_hi > 0.42 and midtone > 0.45):
             return None, "lineart looks like a continuous-tone image rather than a sparse edge map; ignored"
 
         return lineart_t, None
+
+    @staticmethod
+    def _validate_passthrough_prior(
+        img_tensor: torch.Tensor,
+        prior_t: torch.Tensor | None,
+        prior_name: str,
+    ) -> tuple[torch.Tensor | None, str | None]:
+        """Reject raw-image passthroughs wired to depth or normals (no chroma check — normals/colormaps are RGB)."""
+        if prior_t is None:
+            return None, None
+        pr = prior_t[0] if prior_t.ndim == 4 else prior_t
+        im = img_tensor[0] if img_tensor.ndim == 4 else img_tensor
+        if pr.ndim >= 3 and im.ndim >= 3 and pr.shape[:2] == im.shape[:2] and pr.shape[2] >= 3 and im.shape[2] >= 3:
+            mae = float(torch.mean(torch.abs(pr[..., :3].float() - im[..., :3].float())))
+            if mae < 0.03:
+                return None, f"{prior_name} matches input image (bypassed {prior_name} preprocessor?); ignored"
+        return prior_t, None
 
     @staticmethod
     def _torch_to_bgr(t: torch.Tensor | None) -> np.ndarray | None:

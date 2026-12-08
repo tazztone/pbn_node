@@ -443,3 +443,50 @@ class TestPaintByNumberNode:
                 t = torch.from_numpy(im[..., ::-1].astype(np.float32) / 255.0).unsqueeze(0)
                 la_ok, warn_ok = PaintByNumberNode._validate_lineart_tensor(boat_t, t, False)
                 assert la_ok is not None and warn_ok is None, f"False rejection on {fn}: {warn_ok}"
+
+    def test_inverted_lineart_and_passthrough_depth_normals_guards(self, sample_image_tensor, temp_dir):
+        import torch
+
+        # Black-on-white lineart with invert=False is rejected and suggests invert_lineart=True
+        sparse_bw = torch.ones((1, 128, 128, 3), dtype=torch.float32)
+        sparse_bw[:, 64, :, :] = 0.0
+        la_bad, warn_bad = PaintByNumberNode._validate_lineart_tensor(sample_image_tensor[0], sparse_bw, False)
+        assert la_bad is None and warn_bad is not None and "invert_lineart=True" in warn_bad
+
+        # White-on-black lineart with invert=True is rejected and suggests invert_lineart=False
+        sparse_wb = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+        sparse_wb[:, 64, :, :] = 1.0
+        la_bad2, warn_bad2 = PaintByNumberNode._validate_lineart_tensor(sample_image_tensor[0], sparse_wb, True)
+        assert la_bad2 is None and warn_bad2 is not None and "invert_lineart=False" in warn_bad2
+
+        # Bypassed depth and normals passthroughs are rejected
+        d_bad, dwarn = PaintByNumberNode._validate_passthrough_prior(
+            sample_image_tensor[0], sample_image_tensor, "depth"
+        )
+        assert d_bad is None and dwarn is not None and "depth" in dwarn
+        n_bad, nwarn = PaintByNumberNode._validate_passthrough_prior(
+            sample_image_tensor[0], sample_image_tensor, "normals"
+        )
+        assert n_bad is None and nwarn is not None and "normals" in nwarn
+
+        # Valid RGB normals & grayscale depth are accepted (no chroma rejection!)
+        valid_normals = torch.zeros((1, 128, 128, 3), dtype=torch.float32)
+        valid_normals[..., 0] = 0.5
+        valid_normals[..., 1] = 0.5
+        valid_normals[..., 2] = 1.0
+        n_ok, nwarn_ok = PaintByNumberNode._validate_passthrough_prior(sample_image_tensor[0], valid_normals, "normals")
+        assert n_ok is not None and nwarn_ok is None
+
+        valid_depth = torch.linspace(0.0, 1.0, 128).view(1, 128, 1, 1).expand(1, 128, 128, 3).clone()
+        d_ok, dwarn_ok = PaintByNumberNode._validate_passthrough_prior(sample_image_tensor[0], valid_depth, "depth")
+        assert d_ok is not None and dwarn_ok is None
+
+        # End-to-end bypassed depth emits warning on PBNFrameData
+        with patch("folder_paths.get_temp_directory", return_value=temp_dir):
+            out = PaintByNumberNode.execute(
+                image=sample_image_tensor,
+                depth=sample_image_tensor,
+                num_colors=4,
+                preset="fast",
+            )
+        assert any("depth" in w for w in out[5].frames[0].prior_warnings)

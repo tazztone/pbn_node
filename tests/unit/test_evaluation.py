@@ -377,3 +377,32 @@ def test_detail_over_smoothed_oversized_min_region_and_escalation_caps():
     assert rep_cap.suggested_params.get("min_region_width", 5) <= 6
     assert rep_cap.suggested_params.get("smoothing_kernel_size", 11) <= 11
     assert rep_cap.suggested_params.get("min_region_size", 0) <= 240
+
+
+def test_inverted_lineart_and_invalid_prior_advisor_rules():
+    res = _make_svg_result({1: Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])}, region_colors={1: 0})
+    params = ProcessingParameters(num_colors=2, preset="flat_art")
+
+    rep_t = evaluate_frame(
+        res,
+        params,
+        prior_warnings=["lineart polarity looks inverted; ignored — set invert_lineart=True"],
+    )
+    assert "INVERT_LINEART_NEEDED" in {i.code for i in rep_t.issues}
+    assert rep_t.suggested_params.get("invert_lineart") is True
+
+    rep_f = evaluate_frame(
+        res,
+        params,
+        prior_warnings=["lineart polarity looks inverted; ignored — set invert_lineart=False"],
+    )
+    assert "INVERT_LINEART_NEEDED" in {i.code for i in rep_f.issues}
+    assert rep_f.suggested_params.get("invert_lineart") is False
+
+    rep_p = evaluate_frame(
+        res,
+        params,
+        prior_warnings=["depth matches input image (bypassed depth preprocessor?); ignored"],
+    )
+    assert "INVALID_PRIOR" in {i.code for i in rep_p.issues}
+    assert "INVALID_LINEART_PRIOR" not in {i.code for i in rep_p.issues}
