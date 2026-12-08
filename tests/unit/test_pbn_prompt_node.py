@@ -318,3 +318,21 @@ class TestRoute:
     def test_on_load_does_not_raise_without_server(self):
         ext = asyncio.run(comfy_entrypoint())
         asyncio.run(ext.on_load())
+
+
+class TestPreviewJs:
+    def _read(self, name):
+        with open(os.path.join(JS_DIR, name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_prompt_preview_module_contract(self):
+        js = self._read("pbn_prompt_preview.js")
+        assert '"PBNPromptNode"' in js
+        assert "/pbn/preview_prompt" in js
+        # payload built from live widgets, no stale hardcoded name list
+        assert '"detail_level"' not in js and '"extra_instructions"' not in js
+        toggle = js[js.index('details.addEventListener("toggle"') :]
+        assert "resize();" in toggle.split("});")[0]
+
+    def test_main_preview_no_longer_owns_prompt_node(self):
+        assert "PBNPromptNode" not in self._read("pbn_preview.js")
