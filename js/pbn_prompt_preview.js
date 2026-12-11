@@ -207,6 +207,10 @@ app.registerExtension({
       };
 
       let timer = null;
+      this._pbnCancelPromptPreview = () => {
+        clearTimeout(timer);
+        this._pbnPromptReqId++;
+      };
       this._pbnSchedulePromptPreview = (delayMs = 0) => {
         clearTimeout(timer);
         timer = setTimeout(async () => {
@@ -274,6 +278,12 @@ app.registerExtension({
         this._pbnPromptReqId++; // drop in-flight live previews
         this._pbnRenderPrompt(res, "Executed");
       }
+    };
+
+    const onRemoved = nodeType.prototype.onRemoved;
+    nodeType.prototype.onRemoved = function () {
+      this._pbnCancelPromptPreview?.();
+      return onRemoved?.apply(this, arguments);
     };
   },
 });

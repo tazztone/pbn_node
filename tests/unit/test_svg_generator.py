@@ -316,3 +316,22 @@ class TestSVGGenerator:
         assert '<line data-color-index="1"' in svg_print
         assert '<circle data-color-index="1"' in svg_print
         assert 'stroke="#ffffff"' not in svg_print
+
+    def test_embed_color_palette_sanitizes_double_hyphens(self, svg_generator):
+        import xml.etree.ElementTree as ET
+
+        palette = ColorPalette(
+            colors=np.array([[50, 128, 128], [200, 128, 128]], dtype=np.float32),
+            hex_colors=["#ff0000", "#00ff00"],
+            color_count=2,
+            names=["Red -- Warm", "Green --- Cool"],
+        )
+        regions = {1: Polygon([(0, 0), (50, 0), (50, 50), (0, 50)])}
+        labels = LabelData(positions={1: Point(25, 25)}, font_sizes={1: 10}, skipped_regions=set())
+        svg = svg_generator.generate_svg(regions, labels, palette, region_colors={1: 0})
+        root = ET.fromstring(svg)
+        assert root.tag.endswith("svg")
+        comment_body = svg.split("<!--", 1)[1].split("-->", 1)[0]
+        assert "--" not in comment_body
+        assert "Red - Warm" in comment_body
+        assert "Green - Cool" in comment_body

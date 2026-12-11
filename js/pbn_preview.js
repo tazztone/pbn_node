@@ -235,6 +235,7 @@ app.registerExtension({
         this.pbn_swatch_wrap = swatchWrap;
         this._pbnPalette = [];
         this._pbnActiveColor = null;
+        this._pbnSvgReqId = 0;
 
         this._pbnApplyHighlight = (activeIdx) => {
           this._pbnActiveColor = activeIdx;
@@ -346,9 +347,11 @@ app.registerExtension({
             this.pbn_svg_img.src = viewUrl;
           };
 
+          const reqId = ++this._pbnSvgReqId;
           fetch(viewUrl)
             .then((resp) => (resp.ok ? resp.text() : Promise.reject(new Error(`HTTP ${resp.status}`))))
             .then((svgText) => {
+              if (reqId !== this._pbnSvgReqId) return;
               const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
               const svgEl = doc.querySelector("svg");
               if (!svgEl || doc.querySelector("parsererror")) {
@@ -370,6 +373,7 @@ app.registerExtension({
               resizeNode();
             })
             .catch(() => {
+              if (reqId !== this._pbnSvgReqId) return;
               showFallbackImg();
             });
         }

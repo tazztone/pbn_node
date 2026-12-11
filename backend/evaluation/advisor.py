@@ -406,7 +406,9 @@ def evaluate_metrics(
         tweaks = {}
         if p.label_mode == "centroid":
             tweaks["label_mode"] = "polylabel"
-        elif not preset_override and not detail_is_lost:
+        if not p.use_leader_lines:
+            tweaks["use_leader_lines"] = True
+        if not tweaks and not preset_override and not detail_is_lost:
             target_min = min(240, max(100, int(work_pixels / 7000)))
             if p.min_region_size is None or p.min_region_size < target_min:
                 tweaks["min_region_size"] = target_min

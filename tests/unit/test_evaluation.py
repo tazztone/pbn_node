@@ -526,3 +526,19 @@ def test_overlay_downscaled_preserves_donut_hole_gaps_and_ignores_skipped_hairli
     # Skipped thin hairline should NOT be flagged amber (0, 180, 255)
     amber_px = np.all(body == np.array([0, 180, 255], dtype=np.uint8), axis=-1)
     assert not np.any(amber_px)
+
+
+def test_low_label_coverage_suggests_leader_lines_before_min_region_size():
+    r_big = Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])
+    r_unlabeled = Polygon([(100, 0), (160, 0), (160, 100), (100, 100)])
+    res = _make_svg_result(
+        {1: r_big, 2: r_unlabeled},
+        region_colors={1: 0, 2: 1},
+        working_size=(160, 120),
+        skipped_regions={2},
+    )
+    params = ProcessingParameters(num_colors=2, preset="flat_art", use_leader_lines=False)
+    rep = evaluate_frame(res, params, strictness="balanced")
+    assert "LOW_LABEL_COVERAGE" in {i.code for i in rep.issues}
+    assert rep.suggested_params.get("use_leader_lines") is True
+    assert "min_region_size" not in rep.suggested_params

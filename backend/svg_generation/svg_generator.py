@@ -3,6 +3,7 @@ SVG generation module for creating optimized paint-by-number templates.
 """
 
 import math
+import re
 
 from shapely.geometry import Polygon
 
@@ -365,7 +366,8 @@ class SVGGenerator:
 
         for i, hex_color in enumerate(colors.hex_colors, 1):
             name = colors.names[i - 1] if (colors.names is not None and (i - 1) < len(colors.names)) else None
-            name_suffix = f" - {name}" if name else ""
+            safe_name = re.sub(r"-{2,}", "-", name) if name else None
+            name_suffix = f" - {safe_name}" if safe_name else ""
             cov_suffix = f" ({coverages[i - 1]:.1f}%)" if (coverages is not None and (i - 1) < len(coverages)) else ""
             comment_parts.append(f"    {i}: {hex_color}{name_suffix}{cov_suffix}\n")
 
