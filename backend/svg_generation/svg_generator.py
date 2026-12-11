@@ -212,11 +212,32 @@ class SVGGenerator:
         prec = self.coordinate_precision
         if labels.leader_labels:
             leader_stroke = eff_stroke_color if print_mode else "#000000"
-            opacity_attr = "" if print_mode else ' stroke-opacity="0.75"'
+            opacity_attr = "" if print_mode else ' stroke-opacity="0.80"'
+            region_bounds = (
+                [(rid, poly, poly.bounds) for rid, poly in regions.items() if poly is not None and not poly.is_empty]
+                if not print_mode and region_colors
+                else []
+            )
             svg_parts.append(f'  <g fill="none" stroke="{leader_stroke}"{opacity_attr} stroke-width="0.6">\n')
-            for _region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
+            for region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
+                idx_attr = (
+                    f' data-color-index="{region_colors[region_id] + 1}"'
+                    if (region_colors and region_id in region_colors)
+                    else ""
+                )
                 ax, ay = float(anchor.x), float(anchor.y)
                 tx, ty = float(text_pt.x), float(text_pt.y)
+                spoke_col = leader_stroke
+                dot_col = leader_stroke
+                if not print_mode and region_colors:
+                    if region_id in region_colors:
+                        dot_col = color_idx_to_text_color.get(region_colors[region_id], "#000000")
+                    for h_rid, h_poly, (bx0, by0, bx1, by1) in region_bounds:
+                        if bx0 <= tx <= bx1 and by0 <= ty <= by1 and h_poly.contains(text_pt):
+                            if h_rid in region_colors:
+                                spoke_col = color_idx_to_text_color.get(region_colors[h_rid], "#000000")
+                            break
+                stroke_attr = f' stroke="{spoke_col}"' if spoke_col != leader_stroke else ""
                 dx, dy = tx - ax, ty - ay
                 dist = math.hypot(dx, dy)
                 trim = float(font_size) * 0.65
@@ -224,11 +245,12 @@ class SVGGenerator:
                     ex = tx - (dx / dist) * trim
                     ey = ty - (dy / dist) * trim
                     svg_parts.append(
-                        f'    <line x1="{ax:.{prec}f}" y1="{ay:.{prec}f}" x2="{ex:.{prec}f}" y2="{ey:.{prec}f}" />\n'
+                        f'    <line{idx_attr} x1="{ax:.{prec}f}" y1="{ay:.{prec}f}" '
+                        f'x2="{ex:.{prec}f}" y2="{ey:.{prec}f}"{stroke_attr} />\n'
                     )
                 svg_parts.append(
-                    f'    <circle cx="{ax:.{prec}f}" cy="{ay:.{prec}f}" r="1.0" '
-                    f'fill="{leader_stroke}" stroke="none" />\n'
+                    f'    <circle{idx_attr} cx="{ax:.{prec}f}" cy="{ay:.{prec}f}" r="1.0" '
+                    f'fill="{dot_col}" stroke="none" />\n'
                 )
             svg_parts.append("  </g>\n")
 

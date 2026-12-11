@@ -3,16 +3,18 @@ Diagnostic overlay renderer for Paint-by-Number evaluation.
 Produces focused visual overlays: summary, color_error, paintability, gaps_and_edges.
 """
 
+import math
 from typing import Literal
 
 import cv2
 import numpy as np
+from shapely.geometry import Polygon
 from skimage.color import deltaE_ciede2000
 
 from ..models import SVGResult
 from ..utils.color import cv_to_std_lab
 from .advisor import EvaluationReport
-from .metrics import LINEART_EDGE_THRESHOLD, _rasterize_colored_regions, _rasterize_fill_mask
+from .metrics import LINEART_EDGE_THRESHOLD, _rasterize_colored_regions, _rasterize_fill_mask, _resolve_working_size
 
 OverlayMode = Literal["summary", "color_error", "paintability", "gaps_and_edges"]
 
@@ -37,6 +39,30 @@ def _scaled_coords(coords, sx: float, sy: float) -> np.ndarray:
     arr[:, 0] *= sx
     arr[:, 1] *= sy
     return np.rint(arr).astype(np.int32)
+
+
+def _scaled_fill_mask(result: SVGResult, ow: int, oh: int) -> np.ndarray:
+    """Hole-aware fill mask at (oh, ow), preserving interior gaps even when downscaled."""
+    work_w, work_h = _resolve_working_size(result, (oh, ow))
+    raw_fill = _rasterize_fill_mask(result.cleaned_regions, work_w, work_h)
+    if (ow, oh) != (work_w, work_h):
+        return cv2.resize(raw_fill, (ow, oh), interpolation=cv2.INTER_NEAREST)
+    return raw_fill
+
+
+def _unlabeled_flag_floors(work_w: int, work_h: int) -> tuple[float, float]:
+    """Return (min_area, min_approx_width) matching LabelPlacer's selective leader-line floor."""
+    geom_dim = math.sqrt(float(max(work_w, 1)) * float(max(work_h, 1)))
+    res_scale = 1.0 if geom_dim < 450.0 else max(0.5, min(3.0, geom_dim / 1024.0))
+    area_scale = res_scale * res_scale
+    return max(48.0, 64.0 * area_scale), 2.2 * res_scale
+
+
+def _is_flag_worthy_unlabeled(poly: Polygon, min_area: float, min_width: float) -> bool:
+    if poly.area < min_area:
+        return False
+    approx_width = 2.0 * float(poly.area) / max(float(poly.length), 1e-6)
+    return approx_width >= min_width
 
 
 def _add_header_bar(canvas: np.ndarray, report: EvaluationReport, mode: str) -> np.ndarray:
@@ -72,27 +98,21 @@ def _render_summary(result: SVGResult, report: EvaluationReport, ow: int, oh: in
     base = _rasterize_colored_regions(result, ow, oh)
     canvas = (base.astype(np.float32) * 0.45).astype(np.uint8)
 
-    # Geometric gaps in red
-    fill_mask = _rasterize_fill_mask(result.cleaned_regions, ow, oh) if (sx == 1.0 and sy == 1.0) else None
-    if fill_mask is None:
-        fill_mask = np.zeros((oh, ow), dtype=np.uint8)
-        for _rid, poly in result.cleaned_regions.items():
-            if poly is not None and not poly.is_empty:
-                cv2.fillPoly(fill_mask, [_scaled_coords(poly.exterior.coords, sx, sy)], 255)
+    # Geometric gaps in red (hole-aware even when downscaled > 1280px)
+    fill_mask = _scaled_fill_mask(result, ow, oh)
     canvas[fill_mask == 0] = (0, 0, 255)
 
-    # Unlabeled regions above the tiny-speck floor in amber, thin slivers in magenta
+    # Unlabeled regions above the tiny-speck/hairline floor in amber, thin slivers in magenta
     skipped = result.label_data.skipped_regions
     thin_ids = report.metrics.thin_region_ids
-    area_scale = max(1.0, (report.metrics.working_width * report.metrics.working_height) / 1_000_000.0)
-    min_flag_area = max(48.0, 64.0 * area_scale)
+    min_flag_area, min_flag_width = _unlabeled_flag_floors(report.metrics.working_width, report.metrics.working_height)
     for rid, poly in result.cleaned_regions.items():
         if poly is None or poly.is_empty:
             continue
         pts = _scaled_coords(poly.exterior.coords, sx, sy)
         if rid in thin_ids:
             cv2.fillPoly(canvas, [pts], (220, 40, 220))
-        elif rid in skipped and poly.area >= min_flag_area:
+        elif rid in skipped and _is_flag_worthy_unlabeled(poly, min_flag_area, min_flag_width):
             cv2.fillPoly(canvas, [pts], (0, 180, 255))
 
     return canvas
@@ -139,15 +159,14 @@ def _render_paintability(
     skipped = result.label_data.skipped_regions
     micro_ids = report.metrics.micro_region_ids
     thin_ids = report.metrics.thin_region_ids
-    area_scale = max(1.0, (report.metrics.working_width * report.metrics.working_height) / 1_000_000.0)
-    min_flag_area = max(48.0, 64.0 * area_scale)
+    min_flag_area, min_flag_width = _unlabeled_flag_floors(report.metrics.working_width, report.metrics.working_height)
 
     sorted_regions = sorted(result.cleaned_regions.items(), key=lambda item: item[1].area, reverse=True)
     for rid, poly in sorted_regions:
         if poly is None or poly.is_empty:
             continue
         pts = _scaled_coords(poly.exterior.coords, sx, sy)
-        if (rid in skipped and poly.area >= min_flag_area) or rid in thin_ids:
+        if (rid in skipped and _is_flag_worthy_unlabeled(poly, min_flag_area, min_flag_width)) or rid in thin_ids:
             col = (55, 65, 225)  # Red: unlabeled paintable region or thin sliver
         elif rid in micro_ids:
             col = (40, 200, 235)  # Yellow: micro region
@@ -169,14 +188,16 @@ def _render_gaps_and_edges(
     base = _rasterize_colored_regions(result, ow, oh)
     canvas = (base.astype(np.float32) * 0.30).astype(np.uint8)
 
-    fill_mask = np.zeros((oh, ow), dtype=np.uint8)
+    fill_mask = _scaled_fill_mask(result, ow, oh)
     boundary_mask = np.zeros((oh, ow), dtype=np.uint8)
     for _rid, poly in result.cleaned_regions.items():
         if poly is None or poly.is_empty:
             continue
         pts = _scaled_coords(poly.exterior.coords, sx, sy)
-        cv2.fillPoly(fill_mask, [pts], 255)
         cv2.polylines(boundary_mask, [pts], True, 255, 1)
+        for interior in poly.interiors:
+            hole_pts = _scaled_coords(interior.coords, sx, sy)
+            cv2.polylines(boundary_mask, [hole_pts], True, 255, 1)
 
     canvas[fill_mask == 0] = (0, 0, 255)  # Red gaps
 

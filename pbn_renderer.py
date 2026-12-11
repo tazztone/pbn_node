@@ -68,7 +68,6 @@ class PBNRenderer:
         pr, pg, pb = self._hex_to_rgb(print_line_color)
         line_bgr = (pb, pg, pr)
         line_thickness = max(1, int(round(print_stroke_width * scale_avg)))
-        shared_border_thickness = max(2, int(round(2.0 * scale_avg)))
 
         self._fill_regions(
             fill_canvas,
@@ -84,8 +83,6 @@ class PBNRenderer:
             line_thickness=line_thickness,
             scale_x=scale_x * ss,
             scale_y=scale_y * ss,
-            shared_border_thickness=shared_border_thickness,
-            colored_outline_opacity=0.0,
         )
 
         if ss > 1:
@@ -133,8 +130,6 @@ class PBNRenderer:
         line_thickness: int = 1,
         scale_x: float = 1.0,
         scale_y: float = 1.0,
-        shared_border_thickness: int = 2,
-        colored_outline_opacity: float = 0.0,
     ) -> None:
         """Fill regions and draw borders on the canvas."""
         num_colors = len(palette.hex_colors)
@@ -188,18 +183,6 @@ class PBNRenderer:
                         cv2.polylines(canvas, [border_pts], False, line_bgr, line_thickness)
             h, w = canvas.shape[:2]
             cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), line_bgr, line_thickness)
-
-        # 2c. Optional subtle region outlines in colored mode
-        if is_colored and colored_outline_opacity > 0.0:
-            self._draw_colored_outlines(
-                canvas,
-                regions,
-                shared_borders,
-                use_shared_borders,
-                scale_x=scale_x,
-                scale_y=scale_y,
-                colored_outline_opacity=colored_outline_opacity,
-            )
 
     def _draw_colored_outlines(
         self,
@@ -294,9 +277,18 @@ class PBNRenderer:
 
         # Draw leader/callout spokes first, then deduplicated hub numbers
         h_c, w_c = canvas.shape[:2]
-        leader_color = (0, 0, 0) if is_colored else line_bgr
         leader_lw = max(1, int(round(0.6 * scale_avg)))
         dot_r = max(1, int(round(1.5 * scale_avg)))
+
+        def _contrast_color(px: int, py: int) -> tuple[int, int, int]:
+            if not is_colored or h_c <= 0 or w_c <= 0:
+                return line_bgr
+            cx = max(0, min(w_c - 1, px))
+            cy = max(0, min(h_c - 1, py))
+            b, g, r = (int(v) for v in canvas[cy, cx])
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            return (255, 255, 255) if lum < 128 else (0, 0, 0)
+
         leader_texts: dict[tuple[int, int, str], int] = {}
         for region_id, anchor, text_pt, font_size in labels.iter_leader_labels():
             ax, ay = round(anchor.x * scale_x), round(anchor.y * scale_y)
@@ -304,11 +296,13 @@ class PBNRenderer:
             dx, dy = float(tx - ax), float(ty - ay)
             dist = math.hypot(dx, dy)
             trim = font_size * 0.65 * scale_avg
+            dot_col = _contrast_color(ax, ay)
             if dist > trim + 1.0:
                 ex = round(tx - (dx / dist) * trim)
                 ey = round(ty - (dy / dist) * trim)
-                cv2.line(canvas, (ax, ay), (ex, ey), leader_color, leader_lw, cv2.LINE_AA)
-            cv2.circle(canvas, (ax, ay), dot_r, leader_color, -1, cv2.LINE_AA)
+                spoke_col = _contrast_color((ax + ex) // 2, (ay + ey) // 2)
+                cv2.line(canvas, (ax, ay), (ex, ey), spoke_col, leader_lw, cv2.LINE_AA)
+            cv2.circle(canvas, (ax, ay), dot_r, dot_col, -1, cv2.LINE_AA)
 
             if region_colors and region_id in region_colors and palette.hex_colors:
                 label_text = str(region_colors[region_id] + 1)
@@ -317,12 +311,7 @@ class PBNRenderer:
             leader_texts.setdefault((tx, ty, label_text), font_size)
 
         for (tx, ty, label_text), font_size in leader_texts.items():
-            if is_colored and 0 <= ty < h_c and 0 <= tx < w_c:
-                b, g, r = [int(v) for v in canvas[ty, tx]]
-                lum = 0.299 * r + 0.587 * g + 0.114 * b
-                t_color = (255, 255, 255) if lum < 128 else (0, 0, 0)
-            else:
-                t_color = leader_color
+            t_color = _contrast_color(tx, ty)
 
             font_scale = (font_size * scale_avg) / 24.0
             (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_thickness)

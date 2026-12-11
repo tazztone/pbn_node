@@ -30,7 +30,7 @@ class EvaluationMetrics:
     total_regions: int
     speck_count: int  # Legacy adaptive threshold count
     speck_ratio: float
-    micro_region_count: int  # Regions < max(120, area/8000) or < 2 mm^2 in print mode
+    micro_region_count: int  # Regions < max(100, area/10000) or < 2 mm^2 in print mode
     micro_region_ratio: float
     thin_sliver_count: int  # Regions with inscribed diameter < min_region_width (or < 1.5 mm)
     thin_sliver_ratio: float

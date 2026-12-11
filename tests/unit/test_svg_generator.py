@@ -290,3 +290,29 @@ class TestSVGGenerator:
         )
         assert " Q " in svg
         assert "M 10.0,0.0 L 11.0,5.0 Q 12.0,10.0 11.0,15.0 L 10.0,20.0" in svg
+
+    def test_leader_lines_carry_color_index_and_dark_contrast(self, svg_generator):
+        dark_palette = ColorPalette(
+            colors=np.array([[15, 128, 128], [240, 128, 128]], dtype=np.float32),
+            hex_colors=["#101018", "#f0f0f0"],
+            color_count=2,
+        )
+        regions = {1: Polygon([(0, 0), (100, 0), (100, 100), (0, 100)])}
+        labels = LabelData(
+            positions={},
+            font_sizes={},
+            skipped_regions=set(),
+            leader_labels={1: (Point(15, 50), Point(55, 50), 8)},
+        )
+        svg_colored = svg_generator.generate_svg(regions, labels, dark_palette, region_colors={1: 0}, print_mode=False)
+        assert svg_colored.count("<line ") == 1
+        assert '<line data-color-index="1"' in svg_colored
+        assert 'stroke="#ffffff"' in svg_colored
+        assert '<circle data-color-index="1"' in svg_colored
+        assert 'fill="#ffffff"' in svg_colored
+
+        svg_print = svg_generator.generate_svg(regions, labels, dark_palette, region_colors={1: 0}, print_mode=True)
+        assert svg_print.count("<line ") == 1
+        assert '<line data-color-index="1"' in svg_print
+        assert '<circle data-color-index="1"' in svg_print
+        assert 'stroke="#ffffff"' not in svg_print

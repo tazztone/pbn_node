@@ -500,3 +500,29 @@ def test_area_weighted_label_coverage_ignores_tiny_unlabeled_specks():
     rep_missing = evaluate_frame(res_missing, ProcessingParameters(num_colors=2), strictness="balanced")
     assert rep_missing.metrics.label_coverage < 0.70
     assert "LOW_LABEL_COVERAGE" in {i.code for i in rep_missing.issues}
+    assert "area" in rep_missing.summary_text.lower()
+
+
+def test_overlay_downscaled_preserves_donut_hole_gaps_and_ignores_skipped_hairline():
+    # 1600x1600 (> 1280px max_edge so overlay downscales) donut with empty 400x400 interior hole
+    donut = Polygon(
+        [(0, 0), (1600, 0), (1600, 1600), (0, 1600)],
+        holes=[[(600, 600), (1000, 600), (1000, 1000), (600, 1000)]],
+    )
+    # Thin 1.5px-wide hairline (area = 150 > min_flag_area, approx_width ~ 1.5 < 2.2 * res_scale)
+    hairline = Polygon([(10, 10), (110, 10), (110, 11.5), (10, 11.5)])
+    res = _make_svg_result(
+        {1: donut, 2: hairline},
+        region_colors={1: 0, 2: 1},
+        working_size=(1600, 1600),
+        skipped_regions={2},
+    )
+    rep = evaluate_frame(res, ProcessingParameters(num_colors=2), strictness="balanced")
+    overlay = render_diagnostic_overlay(res, rep, overlay_mode="summary")
+    body = overlay[44:, :, :]  # strip 44px header bar
+    # Center of the donut hole must be pure red (0, 0, 255) in BGR — not painted over!
+    cy, cx = body.shape[0] // 2, body.shape[1] // 2
+    assert tuple(int(v) for v in body[cy, cx]) == (0, 0, 255)
+    # Skipped thin hairline should NOT be flagged amber (0, 180, 255)
+    amber_px = np.all(body == np.array([0, 180, 255], dtype=np.uint8), axis=-1)
+    assert not np.any(amber_px)

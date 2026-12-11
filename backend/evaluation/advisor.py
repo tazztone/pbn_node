@@ -177,7 +177,7 @@ def _format_summary(
             + (f" | Struct {sub_scores['structure']}/15" if "structure" in sub_scores else "")
         ),
         (
-            f"Regions: {metrics.total_regions} | Labels: {metrics.label_coverage:.1%} "
+            f"Regions: {metrics.total_regions} | Labels: {metrics.label_coverage:.1%} area "
             f"({metrics.unlabeled_count} skipped) | Colors: {metrics.actual_color_count}"
             + (f"/{metrics.requested_color_count}" if metrics.requested_color_count else " (auto)")
         ),
@@ -416,8 +416,8 @@ def evaluate_metrics(
                 code="LOW_LABEL_COVERAGE",
                 title="Unlabeled regions",
                 detail=(
-                    f"Only {metrics.label_coverage:.1%} of {metrics.total_regions} regions are labeled "
-                    f"({metrics.unlabeled_count} skipped)."
+                    f"Only {metrics.label_coverage:.1%} of region area is labeled "
+                    f"({metrics.unlabeled_count}/{metrics.total_regions} regions skipped)."
                 ),
                 param_tweaks=tweaks,
                 priority=80 if sev == "error" else 70,

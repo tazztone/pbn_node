@@ -362,3 +362,8 @@ class TestPreviewJs:
 
     def test_main_preview_no_longer_owns_prompt_node(self):
         assert "PBNPromptNode" not in self._read("pbn_preview.js")
+
+    def test_extra_clause_diffusion_punctuation_cleanup(self):
+        prompt, _ = build_prompt(dialect="diffusion_img2img", extra_instructions="warm sun.soft sky! ! crisp clouds")
+        assert "warm sun, soft sky, crisp clouds" in prompt
+        assert ", ," not in prompt

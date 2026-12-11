@@ -277,3 +277,30 @@ class TestPBNRenderer:
         assert int(canvas[23, 20, 0]) > 180
         # Center of 3px bar at row 19 must be dark
         assert int(canvas[19, 20, 0]) < 40
+
+    def test_colored_leader_lines_flip_light_on_dark_background(self, renderer):
+        dark_palette = ColorPalette(
+            colors=np.array([[15, 128, 128]], dtype=np.float32),
+            hex_colors=["#101018"],
+            color_count=1,
+        )
+        regions = {1: Polygon([(0, 0), (60, 0), (60, 60), (0, 60)])}
+        labels = LabelData(
+            positions={},
+            font_sizes={},
+            skipped_regions=set(),
+            leader_labels={1: (Point(10, 30), Point(45, 30), 8)},
+        )
+        canvas = renderer.render(
+            regions,
+            labels,
+            dark_palette,
+            60,
+            60,
+            mode="colored",
+            region_colors={1: 0},
+            draw_labels=True,
+        )
+        # Anchor dot at (10, 30) and spoke midpoint at (22, 30) must be bright (>150), not black-on-black
+        assert int(canvas[30, 10].mean()) > 150
+        assert int(canvas[30, 22].mean()) > 150

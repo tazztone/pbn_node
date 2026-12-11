@@ -341,7 +341,8 @@ def _extra_clause(extra: str, dialect: str) -> str:
     if not extra:
         return ""
     if dialect == "diffusion_img2img":
-        return re.sub(r"[.!?]+", ",", extra).strip(", ")
+        cleaned = re.sub(r"\s*[.!?]+\s*", ", ", extra)
+        return re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned).strip(", ")
     body = f"{extra[0].upper()}{extra[1:]}"
     return body if body[-1] in ".!?" else f"{body}."
 
